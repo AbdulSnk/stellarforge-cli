@@ -564,6 +564,10 @@ export class TerminalOutput {
     return this.#write(this.#streams.stderr, message);
   }
 
+  debugSummary(summary: DebugSummary): boolean {
+    return this.#write(this.#streams.stderr, formatDebugSummary(summary));
+  }
+
   get useColor(): boolean {
     return this.#useColor;
   }

@@ -6,6 +6,11 @@ import { createDoctorCommand } from './doctor.js';
 import { createNewCommand } from './new.js';
 import { createTestCommand } from './test.js';
 import { createValidateCommand } from './validate.js';
+import {
+  elapsedMonotonicMs,
+  TerminalOutput,
+  type CommandExecutionCategory,
+} from '../output/terminal.js';
 
 export interface RootCommandOptions {
   readonly output?: TerminalOutput;
@@ -49,8 +54,14 @@ function reportUnknownCommand(command: Command): void {
   (command as unknown as UnknownCommandReporter).unknownCommand();
 }
 
-export function createRootCommand(version = resolveCliVersion()): Command {
+export function createRootCommand(
+  version = resolveCliVersion(),
+  options: RootCommandOptions = {},
+): Command {
   const metadata = resolveCliMetadata();
+  const output = options.output ?? new TerminalOutput();
+  const clock = options.clock ?? (() => process.hrtime.bigint());
+  let actionStartNs: bigint | undefined;
 
   const program = new Command()
     .name(metadata.executable)
