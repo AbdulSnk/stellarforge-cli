@@ -70,10 +70,33 @@ jobs:
             function dependencies(issue) {
               const section = (issue.body || '').split(/## Dependencies and conflict control/i)[1] || '';
               const bounded = section.split(/\n---|\n## /)[0];
-              const declarations = bounded.split('\n').filter((line) =>
-                /^\s*-\s*(?:Depends on|Prerequisite(?:s)?|Blocked by)\s*:?\s*/i.test(line),
-              );
-              return [...new Set(declarations.flatMap((line) => line.match(/SW-\d{3}/g) || []))];
+              const lines = bounded.split(/\r?\n/);
+              const found = new Set();
+
+              for (let index = 0; index < lines.length; index += 1) {
+                const declaration = lines[index].match(
+                  /^\s*(?:[-*]\s*)?(?:\*\*)?(?:Depends on|Prerequisites?|Blocked by)(?:\*\*)?\s*:?\s*(.*)$/i,
+                );
+                if (!declaration) continue;
+
+                for (const match of declaration[1].matchAll(/SW-\d{3}/g)) {
+                  found.add(match[0]);
+                }
+
+                // Accept IDs on continuation lines, including nested list items,
+                // but stop before coordination/related-work statements.
+                for (let next = index + 1; next < lines.length; next += 1) {
+                  const line = lines[next];
+                  if (!line.trim()) break;
+                  if (/^\s*(?:[-*]\s*)?(?:Related|Coordinate|Protected|No\b|Documentation|Design|This\b|Both\b|Avoid\b)/i.test(line)) break;
+                  if (/^\s*##\s/.test(line)) break;
+                  for (const match of line.matchAll(/SW-\d{3}/g)) {
+                    found.add(match[0]);
+                  }
+                }
+              }
+
+              return [...found];
             }
 
             const state = [];
