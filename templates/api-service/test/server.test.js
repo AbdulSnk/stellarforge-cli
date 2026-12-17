@@ -902,6 +902,105 @@ test('JSON body reader enforces byte boundaries without unbounded buffering', as
   );
 });
 
+test('exported JSON body reader rejects invalid byte limits before buffering', () => {
+  const invalidLimits = [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    0,
+    -1,
+    -MAX_REQUEST_BODY_BYTES,
+    1.5,
+    64.5,
+  ];
+
+  for (const invalidLimit of invalidLimits) {
+    const request = createFakeBodyRequest({
+      'content-type': 'application/json',
+    });
+
+    // A direct caller passing an unusable limit must fail closed instead of
+    // silently accepting an unbounded body.
+    assert.throws(
+      () => readJsonBody(request, invalidLimit),
+      RangeError,
+      `expected readJsonBody to reject the limit ${String(invalidLimit)}`,
+    );
+
+    // No request data is read or buffered when the limit is rejected.
+    assert.equal(request.resumed, undefined);
+    assert.equal(request.listenerCount('data'), 0);
+    assert.equal(request.listenerCount('end'), 0);
+    assert.equal(request.listenerCount('error'), 0);
+    assert.equal(request.listenerCount('aborted'), 0);
+  }
+});
+
+test('exported JSON body reader keeps the documented default limit and honors custom limits', async () => {
+  const wrapperOverhead = Buffer.byteLength(JSON.stringify({ data: '' }));
+  const atLimitPayload = {
+    data: 'x'.repeat(MAX_REQUEST_BODY_BYTES - wrapperOverhead),
+  };
+  const atLimitSerialized = JSON.stringify(atLimitPayload);
+  assert.equal(Buffer.byteLength(atLimitSerialized), MAX_REQUEST_BODY_BYTES);
+
+  // Omitting the limit keeps the documented 64 KiB default in force.
+  const atDefaultLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'content-length': String(MAX_REQUEST_BODY_BYTES),
+  });
+  const atDefaultLimitResult = readJsonBody(atDefaultLimit);
+  atDefaultLimit.emit('data', Buffer.from(atLimitSerialized));
+  atDefaultLimit.emit('end');
+  assert.deepEqual(await atDefaultLimitResult, {
+    ok: true,
+    value: atLimitPayload,
+  });
+
+  const overDefaultLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+  });
+  const overDefaultLimitResult = readJsonBody(overDefaultLimit);
+  overDefaultLimit.emit('data', Buffer.alloc(MAX_REQUEST_BODY_BYTES + 1, 0x78));
+  overDefaultLimit.emit('end');
+  assert.deepEqual(await overDefaultLimitResult, {
+    ok: false,
+    status: 413,
+    error: 'payload_too_large',
+  });
+  assert.equal(overDefaultLimit.resumed, true);
+
+  // A valid custom positive integer limit is honored at its exact boundary.
+  const customPayload = { a: 'b' };
+  const customSerialized = JSON.stringify(customPayload);
+  const customLimit = Buffer.byteLength(customSerialized);
+
+  const atCustomLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'content-length': String(customLimit),
+  });
+  const atCustomLimitResult = readJsonBody(atCustomLimit, customLimit);
+  atCustomLimit.emit('data', Buffer.from(customSerialized));
+  atCustomLimit.emit('end');
+  assert.deepEqual(await atCustomLimitResult, {
+    ok: true,
+    value: customPayload,
+  });
+
+  const overCustomLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+  });
+  const overCustomLimitResult = readJsonBody(overCustomLimit, customLimit);
+  overCustomLimit.emit('data', Buffer.from('x'.repeat(customLimit + 1)));
+  overCustomLimit.emit('end');
+  assert.deepEqual(await overCustomLimitResult, {
+    ok: false,
+    status: 413,
+    error: 'payload_too_large',
+  });
+  assert.equal(overCustomLimit.resumed, true);
+});
+
 test('graceful shutdown stops accepting work, drains once, and is idempotent', () => {
   assert.equal(SHUTDOWN_GRACE_MS, 10_000);
 

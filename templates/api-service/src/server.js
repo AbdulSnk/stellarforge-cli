@@ -67,7 +67,18 @@ function hasRequestBody(request) {
   return request.headers?.['transfer-encoding'] !== undefined;
 }
 
+// Reject a limit that is not a finite positive integer before any request data
+// is read. An unusable bound (NaN, Infinity, zero, negative, or fractional)
+// must fail closed rather than silently disabling the streaming size check.
+function assertValidMaxBytes(maxBytes) {
+  if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
+    throw new RangeError('maxBytes must be a finite positive integer.');
+  }
+}
+
 export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
+  assertValidMaxBytes(maxBytes);
+
   if (!isJsonContentType(request.headers?.['content-type'])) {
     request.resume?.();
     return Promise.resolve({
