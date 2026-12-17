@@ -65,6 +65,28 @@ export function startServer(options = {}) {
   const config = options.config ?? getConfig();
   const server = options.server ?? createApiServer();
 
+  // Listen failures (EADDRINUSE, invalid bind address, ...) are emitted as
+  // asynchronously as an `error` event, after this function returns. Handle
+  // them here so they produce a controlled, curated failure instead of an
+  // unhandled EventEmitter error and a stack trace.
+  server.on('error', (error) => {
+    if (error && error.code === 'EADDRINUSE') {
+      globalThis.console.error(
+        `Unable to start {{projectName}}: port ${config.port} is already in use.`,
+      );
+    } else if (
+      error &&
+      (error.code === 'EACCES' || error.code === 'EADDRNOTAVAIL')
+    ) {
+      globalThis.console.error(
+        `Unable to start {{projectName}}: cannot bind to ${config.host}:${config.port}.`,
+      );
+    } else {
+      globalThis.console.error('Unable to start {{projectName}}.');
+    }
+    process.exitCode = 1;
+  });
+
   server.listen(config.port, config.host, () => {
     globalThis.console.log(
       `{{projectName}} listening on http://${config.host}:${config.port}`,
