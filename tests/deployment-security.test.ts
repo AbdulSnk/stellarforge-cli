@@ -516,8 +516,11 @@ describe('deployment security regression suite', () => {
             const result = await runDeployScenario(
               {
                 args: ['--network', 'testnet', '--source', 'deployer'],
-                writeArtifact: () => {
-                  // Artifact is already in outside.path via symlinked target
+                writeArtifact: (projectRoot) => {
+                  // Create the artifact through the symlinked target directory.
+                  // This guarantees the path exists while realpath resolves it
+                  // outside the generated project workspace.
+                  writeGeneratedWasmArtifact(projectRoot);
                 },
               },
               root,

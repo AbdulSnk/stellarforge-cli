@@ -146,6 +146,10 @@ function permissiveStats(stats: NodeFs.Stats): NodeFs.Stats {
     mode: (stats.mode & ~0o7777) | 0o777,
     uid: 0,
     gid: 0,
+    // Simulated POSIX metadata must be stable even when the test runs on NTFS,
+    // where native lstat/fstat identity fields are not comparable.
+    dev: 1,
+    ino: 1,
   });
 }
 
@@ -353,6 +357,8 @@ describe('configuration filesystem boundaries', () => {
       withTempDirectory((root) => {
         onPlatform(platform);
         writeValidConfig(root);
+        // Keep simulated POSIX descriptor identity stable on Windows runners.
+        fsProbe.mutateStats = permissiveStats;
         fsProbe.failReadWith = permissionDenied('EACCES');
 
         const thrown = captureError(() => loadProjectConfig(root));
@@ -580,6 +586,15 @@ describe('configuration descriptor verification (SW-219)', () => {
             return opened;
           },
         };
+
+        if (process.platform === 'win32') {
+          // Windows cannot compare descriptor identity portably. Its safe
+          // fallback re-inspects the path and rejects the substituted symlink.
+          expect(() => loadProjectConfig(root, boundary)).toThrow(
+            'stellarforge.config.json must be a regular project file, not a symbolic link.',
+          );
+          return;
+        }
 
         expect(loadProjectConfig(root, boundary)).toEqual({
           version: 1,
