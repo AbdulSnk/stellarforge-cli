@@ -11,7 +11,7 @@
 
 ## Contributor-Ready Criteria
 
-A Ready issue should include context, goal, scope, technical requirements, security considerations, acceptance criteria, testing requirements, out-of-scope notes, dependencies, definition of done, and intended labels/milestone.
+A Ready issue must follow [the Next-Wave Issue Standard](./next-wave-issue-standard.md): evidence/current state, desired outcome, scope, out of scope, objective acceptance criteria, verification, dependencies/conflict control, risk/ownership, and definition of done.
 
 ## Assignment
 
