@@ -30,6 +30,27 @@ export function resolveInitializationTimeoutMs(value) {
 // logged or echoed back to clients.
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 
+// Documented maximum configurable request-body size. A caller-supplied
+// maxBodyBytes at or below this cap is honored; anything above it cannot
+// increase the effective body limit, so a mistaken or excessive override
+// cannot disable the intended memory boundary.
+export const MAX_CONFIGURABLE_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
+
+function resolveMaxBodyBytes(options) {
+  const requested = options.maxBodyBytes;
+  if (
+    typeof requested === 'number' &&
+    Number.isFinite(requested) &&
+    Number.isInteger(requested) &&
+    requested > 0
+  ) {
+    return Math.min(requested, MAX_CONFIGURABLE_REQUEST_BODY_BYTES);
+  }
+  // Zero, negative, fractional, non-finite, and non-number values fall back
+  // to the documented default.
+  return MAX_REQUEST_BODY_BYTES;
+}
+
 export const CORRELATION_ID_HEADER = 'x-correlation-id';
 export const REQUEST_ID_HEADER = 'x-request-id';
 
@@ -144,10 +165,14 @@ export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
 
       let value;
       try {
-        const raw = new TextDecoder('utf-8', { fatal: true }).decode(
-          Buffer.concat(chunks),
+        // Strict UTF-8: invalid byte sequences (including a multi-byte
+        // sequence split across chunks) are rejected rather than replaced
+        // with U+FFRD, so malformed bytes cannot become valid JSON.
+        value = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(
+            Buffer.concat(chunks),
+          ),
         );
-        value = JSON.parse(raw);
       } catch {
         resolveBody({ ok: false, status: 400, error: 'malformed_json' });
         return;
@@ -254,6 +279,7 @@ export function createRequestHandler(
       ? options.initialize
       : () => Promise.resolve();
   const logger = options.logger ?? globalThis.console;
+  const maxBodyBytes = resolveMaxBodyBytes(options);
 
   const state = { status: 'initializing' }; // 'initializing' | 'ready' | 'unavailable'
   let config;
