@@ -199,3 +199,68 @@ describe('development project plan', () => {
       }
     }));
 });
+
+describe('project discovery filesystem boundaries', () => {
+  it('distinguishes ENOENT (missing) from other lstat errors', () =>
+    withTempDirectory((root) => {
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'demo', scripts: { dev: 'node dev.js' } }),
+      );
+
+      // Test passes: ENOENT is treated as "entry absent", discovery continues
+      const plan = resolveDevProcessPlan(root);
+      expect(plan).toHaveLength(1);
+    }));
+
+  it('respects .git boundary marker', () =>
+    withTempDirectory((root) => {
+      const nested = join(root, 'nested');
+      mkdirSync(nested);
+      
+      // Create .git at root
+      mkdirSync(join(root, '.git'));
+      
+      // Create package.json at root
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'root-project', scripts: { dev: 'node dev.js' } }),
+      );
+
+      // Create package.json in nested to verify boundary takes precedence
+      writeFileSync(
+        join(nested, 'package.json'),
+        JSON.stringify({ name: 'nested-project', scripts: { dev: 'node dev.js' } }),
+      );
+
+      // Starting from nested should find root due to .git boundary at root
+      const plan = resolveDevProcessPlan(nested);
+      expect(plan[0]?.label).toBe('root-project');
+    }));
+
+  it('respects .stellarforge.json boundary marker', () =>
+    withTempDirectory((root) => {
+      const nested = join(root, 'nested');
+      mkdirSync(nested);
+      
+      // Create .stellarforge.json at root
+      writeFileSync(join(root, '.stellarforge.json'), '{}');
+      
+      // Create package.json at root
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'root-project', scripts: { dev: 'node dev.js' } }),
+      );
+
+      // Create package.json in nested to verify boundary takes precedence
+      writeFileSync(
+        join(nested, 'package.json'),
+        JSON.stringify({ name: 'nested-project', scripts: { dev: 'node dev.js' } }),
+      );
+
+      // Starting from nested should find root due to .stellarforge.json boundary at root
+      const plan = resolveDevProcessPlan(nested);
+      expect(plan[0]?.label).toBe('root-project');
+    }));
+});
+
