@@ -13,6 +13,18 @@ import {
 // Upper bound for the initialization handshake; health probes stay fast and
 // local even while setup is slow, stuck, or failing.
 export const INITIALIZATION_TIMEOUT_MS = 1000;
+// Node.js timers treat delays above this maximum as an out-of-range value.
+export const MAX_INITIALIZATION_TIMEOUT_MS = 2_147_483_647;
+
+// Accept only positive integer delays in the supported timer range; other
+// values fall back to the 1,000 ms default instead of firing immediately.
+export function resolveInitializationTimeoutMs(value) {
+  return Number.isInteger(value) &&
+    value > 0 &&
+    value <= MAX_INITIALIZATION_TIMEOUT_MS
+    ? value
+    : INITIALIZATION_TIMEOUT_MS;
+}
 
 // Request bodies are bounded before buffering; rejected payloads are never
 // logged or echoed back to clients.
@@ -55,17 +67,6 @@ export function isJsonContentType(value) {
   }
 
   return value.split(';', 1)[0].trim().toLowerCase() === 'application/json';
-}
-
-function hasRequestBody(request) {
-  const contentLengthHeader = request.headers?.['content-length'];
-
-  if (contentLengthHeader !== undefined) {
-    const contentLength = Number(contentLengthHeader);
-    return Number.isFinite(contentLength) && contentLength > 0;
-  }
-
-  return request.headers?.['transfer-encoding'] !== undefined;
 }
 
 export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
@@ -245,18 +246,14 @@ export function createRequestHandler(
   env = globalThis.process.env,
   options = {},
 ) {
-  const initializationTimeoutMs = Number.isFinite(options.initializationTimeoutMs)
-    ? options.initializationTimeoutMs
-    : INITIALIZATION_TIMEOUT_MS;
+  const initializationTimeoutMs = resolveInitializationTimeoutMs(
+    options.initializationTimeoutMs,
+  );
   const initialize =
     typeof options.initialize === 'function'
       ? options.initialize
       : () => Promise.resolve();
   const logger = options.logger ?? globalThis.console;
-  const maxBodyBytes =
-    Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
-      ? options.maxBodyBytes
-      : MAX_REQUEST_BODY_BYTES;
 
   const state = { status: 'initializing' }; // 'initializing' | 'ready' | 'unavailable'
   let config;
@@ -359,15 +356,10 @@ export function createRequestHandler(
       return;
     }
 
-    if (hasRequestBody(request)) {
-      const body = await readJsonBody(request, maxBodyBytes);
-
-      if (!body.ok) {
-        send(body.status, { error: body.error }, cors.headers);
-        return;
-      }
-    }
-
+    // Current routes are GET-only. Resolve the route before reading any
+    // request body so unsupported paths and methods always get 404 without
+    // parsing or buffering the payload. A future route that accepts a body
+    // must opt in to bounded parsing with readJsonBody().
     if (request.method === 'GET' && request.url === '/health') {
       // Liveness is local and O(1): process is up, nothing else is implied.
       // No configuration values, no Stellar calls, no initialization state.

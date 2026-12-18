@@ -18,8 +18,14 @@ export const SUPPORTED_NETWORKS = Object.freeze({
 
 export const DEFAULT_NETWORK = 'testnet';
 
+// Accept ordinary objects and null-prototype records only. Arrays, Date, Map,
+// and custom-prototype objects are rejected.
 function isPlainObject(value) {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function readEnv(env) {

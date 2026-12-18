@@ -11,9 +11,12 @@ import {
   BASELINE_SECURITY_HEADERS,
   CORRELATION_ID_HEADER,
   createApiServer,
+  INITIALIZATION_TIMEOUT_MS,
   isJsonContentType,
+  MAX_INITIALIZATION_TIMEOUT_MS,
   MAX_REQUEST_BODY_BYTES,
   readJsonBody,
+  resolveInitializationTimeoutMs,
   REQUEST_ID_HEADER,
   resolveCorrelationId,
 } from '../src/server.js';
@@ -793,57 +796,62 @@ test('preflight exposes only intended CORS methods and headers', async () => {
   }
 });
 
-test('JSON body validation rejects unsupported media types, malformed JSON, and oversized payloads', async () => {
-  const server = createApiServer({}, { maxBodyBytes: 128 });
+test('unsupported methods reject bodies before parsing', async () => {
+  const server = createApiServer({});
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
 
   try {
     const { port } = server.address();
     const secret = 'payload-secret-abc123';
-
-    const unsupported = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
+    const cases = [
+      { 'content-type': 'text/plain', body: secret },
       {
-        method: 'POST',
-        headers: { 'content-type': 'text/plain' },
-        body: secret,
-      },
-    );
-    assert.equal(unsupported.status, 415);
-    assert.deepEqual(await unsupported.json(), {
-      error: 'unsupported_media_type',
-    });
-
-    const malformed = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json; charset=utf-8' },
+        'content-type': 'application/json; charset=utf-8',
         body: `{"secret":"${secret}",`,
       },
-    );
-    assert.equal(malformed.status, 400);
-    const malformedPayload = await malformed.json();
-    assert.deepEqual(malformedPayload, { error: 'malformed_json' });
-    assert.doesNotMatch(JSON.stringify(malformedPayload), /abc123|payload-secret/);
-
-    const oversized = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
       {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        'content-type': 'application/json',
         body: JSON.stringify({ secret: secret.repeat(20) }),
       },
-    );
-    assert.equal(oversized.status, 413);
-    const oversizedPayload = await oversized.json();
-    assert.deepEqual(oversizedPayload, { error: 'payload_too_large' });
-    assert.doesNotMatch(JSON.stringify(oversizedPayload), /abc123|payload-secret/);
+    ];
+
+    for (const { 'content-type': contentType, body } of cases) {
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { method: 'POST', headers: { 'content-type': contentType }, body },
+      );
+      assert.equal(response.status, 404);
+      const payload = await response.json();
+      assert.deepEqual(payload, { error: 'not_found' });
+      assert.doesNotMatch(JSON.stringify(payload), /abc123|payload-secret/);
+    }
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
+  }
+});
+
+test('initialization timeout accepts only positive integer timer values', () => {
+  assert.equal(INITIALIZATION_TIMEOUT_MS, 1000);
+  assert.equal(resolveInitializationTimeoutMs(undefined), 1000);
+  assert.equal(resolveInitializationTimeoutMs(50), 50);
+  assert.equal(
+    resolveInitializationTimeoutMs(MAX_INITIALIZATION_TIMEOUT_MS),
+    MAX_INITIALIZATION_TIMEOUT_MS,
+  );
+
+  for (const invalid of [
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Infinity,
+    MAX_INITIALIZATION_TIMEOUT_MS + 1,
+    '100',
+  ]) {
+    assert.equal(resolveInitializationTimeoutMs(invalid), 1000);
   }
 });
 

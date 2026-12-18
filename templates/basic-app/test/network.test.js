@@ -11,6 +11,23 @@ test('uses safe Stellar Testnet defaults', () => {
   assert.equal(config.networkPassphrase, 'Test SDF Network ; September 2015');
 });
 
+test('accepts null-prototype environment records', () => {
+  const env = Object.create(null);
+  env.STELLAR_NETWORK = 'testnet';
+
+  assert.equal(getNetworkConfig(env).network, 'testnet');
+});
+
+test('rejects non-plain configuration objects', () => {
+  const customPrototype = Object.create({ inherited: true });
+  for (const value of [new Date(), new Map(), [], customPrototype]) {
+    assert.throws(
+      () => getNetworkConfig(value),
+      /plain object/,
+    );
+  }
+});
+
 test('uses explicit network selection from STELLAR_NETWORK', () => {
   const config = getNetworkConfig({ STELLAR_NETWORK: 'testnet' });
 

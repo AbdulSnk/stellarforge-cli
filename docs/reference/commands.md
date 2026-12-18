@@ -13,6 +13,7 @@ This reference documents the implemented StellarForge CLI MVP command surface.
 | `stellarforge dev`                | Start a supported generated Node.js project                  | Implemented                         |
 | `stellarforge test`               | Run a supported project test workflow                        | Implemented                         |
 | `stellarforge deploy`             | Deploy a supported smart-contract project to Stellar Testnet | Implemented                         |
+| `stellarforge validate`           | Check the current directory against local project requirements | Implemented                       |
 | `stellarforge add`                | Add modules/plugins                                          | Not implemented / post-v1 candidate |
 
 See also [Installation](../guides/installation.md), [Quick Start](../guides/quick-start.md), [Configuration](configuration.md), [Exit Codes](exit-codes.md), [Troubleshooting](troubleshooting.md#find-your-problem), [Platform Support](platform-support.md), and the repository [security guidance](../../SECURITY.md).
