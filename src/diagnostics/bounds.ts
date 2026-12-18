@@ -35,17 +35,32 @@ export function boundDiagnosticText(text: string, maxLength: number): string {
     return '';
   }
 
-  const characters = Array.from(text);
-
-  if (characters.length <= maxLength) {
+  // UTF-16 code units >= Unicode code points, so this is a safe fast path.
+  if (text.length <= maxLength) {
     return text;
   }
 
   if (maxLength <= ELLIPSIS.length) {
-    return ELLIPSIS.slice(0, maxLength);
+    let count = 0;
+    for (const _ch of text) {
+      count += 1;
+      if (count > maxLength) {
+        return ELLIPSIS.slice(0, maxLength);
+      }
+    }
+    return text;
   }
 
-  return `${characters
-    .slice(0, maxLength - ELLIPSIS.length)
-    .join('')}${ELLIPSIS}`;
+  const limit = maxLength - ELLIPSIS.length;
+  let count = 0;
+  let truncated = '';
+  for (const ch of text) {
+    if (count >= limit) {
+      return `${truncated}${ELLIPSIS}`;
+    }
+    truncated += ch;
+    count += 1;
+  }
+
+  return text;
 }

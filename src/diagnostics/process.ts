@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { buildSafeChildEnvironment } from '../dev/environment.js';
 import { redactSecretLikeText } from '../output/redaction.js';
 
 export const DIAGNOSTIC_COMMAND_TIMEOUT_MS = 5_000;
@@ -23,13 +24,15 @@ export type RunCommand = (
 const RUNNER_SCRIPT = `
 const { spawn, spawnSync } = require('node:child_process');
 
-const [executable, argsJson, timeoutMsRaw] = process.argv.slice(1);
+const [executable, argsJson, timeoutMsRaw, envJson] = process.argv.slice(1);
 const args = JSON.parse(argsJson);
 const timeoutMs = Number(timeoutMsRaw);
+const env = JSON.parse(envJson);
 
 const child = spawn(executable, args, {
   shell: false,
   stdio: ['ignore', 'pipe', 'pipe'],
+  env,
 });
 
 let stdout = '';
@@ -140,6 +143,7 @@ export const runCommand: RunCommand = (
     1,
     Math.min(DIAGNOSTIC_COMMAND_TIMEOUT_MS, Math.ceil(timeoutMs)),
   );
+  const safeEnvironment = buildSafeChildEnvironment(process.env);
   const runner = spawnSync(
     process.execPath,
     [
@@ -148,11 +152,13 @@ export const runCommand: RunCommand = (
       executable,
       JSON.stringify([...args]),
       String(boundedTimeoutMs),
+      JSON.stringify(safeEnvironment),
     ],
     {
       encoding: 'utf8',
       shell: false,
       timeout: boundedTimeoutMs + 1_500,
+      env: safeEnvironment,
     },
   );
 

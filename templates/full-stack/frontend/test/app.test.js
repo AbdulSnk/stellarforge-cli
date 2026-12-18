@@ -158,6 +158,116 @@ test('a user-triggered retry recovers when the backend returns', async () => {
   assert.match(recovered.message, /backend healthy/i);
 });
 
+
+test('a stalled health fetch times out and becomes retryable', async () => {
+  const states = [];
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const timers = new Map();
+  let nextId = 1;
+  globalThis.setTimeout = (fn) => {
+    const id = nextId++;
+    timers.set(id, fn);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    timers.delete(id);
+  };
+
+  try {
+    let calls = 0;
+    const client = createBackendStatusClient({
+      timeoutMs: 25,
+      fetchImpl: (_path, options) => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () => {
+              reject(new Error('aborted'));
+            });
+          });
+        }
+        return createHealthyResponse();
+      },
+      onStatusChange: (view) => states.push(view.state),
+    });
+
+    const pending = client.refresh();
+    assert.equal(client.getState().state, BACKEND_STATUS.LOADING);
+    assert.equal(calls, 1);
+
+    for (const fn of [...timers.values()]) fn();
+    const result = await pending;
+
+    assert.equal(result.state, BACKEND_STATUS.UNAVAILABLE);
+    assert.equal(client.getState().state, BACKEND_STATUS.UNAVAILABLE);
+    assert.deepEqual(states, ['loading', 'unavailable']);
+
+    const recovered = await client.refresh();
+    assert.equal(recovered.state, BACKEND_STATUS.HEALTHY);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
+
+test('a stalled response body times out and a late response cannot overwrite retry state', async () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const timers = new Map();
+  let nextId = 1;
+  globalThis.setTimeout = (fn) => {
+    const id = nextId++;
+    timers.set(id, fn);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    timers.delete(id);
+  };
+
+  try {
+    let calls = 0;
+    let resolveBody;
+    const bodyPromise = new Promise((resolve) => {
+      resolveBody = resolve;
+    });
+    const client = createBackendStatusClient({
+      timeoutMs: 25,
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: true,
+            json: () => bodyPromise,
+          };
+        }
+        return createHealthyResponse();
+      },
+    });
+
+    const pending = client.refresh();
+    for (const fn of [...timers.values()]) fn();
+    const timedOut = await pending;
+    assert.equal(timedOut.state, BACKEND_STATUS.UNAVAILABLE);
+
+    const recovered = await client.refresh();
+    assert.equal(recovered.state, BACKEND_STATUS.HEALTHY);
+
+    resolveBody({
+      status: 'ok',
+      version: HEALTH_CONTRACT_VERSION,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(client.getState().state, BACKEND_STATUS.HEALTHY);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
 test('repeated retry actions do not start unbounded concurrent requests', async () => {
   let calls = 0;
   const pending = createDeferred();
@@ -245,5 +355,5 @@ test('starter markup and styles provide accessible structure without polling', (
   assert.match(styles, /\.skip-link:focus/);
   assert.match(styles, /:focus-visible/);
   assert.match(source, /Status: backend unavailable/);
-  assert.doesNotMatch(source, /setInterval|setTimeout/);
+  assert.doesNotMatch(source, /setInterval/);
 });
