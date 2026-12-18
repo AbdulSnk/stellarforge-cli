@@ -34,6 +34,32 @@ describe('secret-like text redaction', () => {
   });
 
   it.each([
+    'API_KEY=super-secret',
+    'apiKey: super-secret',
+    'Authorization: Bearer super-secret',
+    'access_token=super-secret',
+    'refresh_token = super-secret',
+    'client_secret="super-secret"',
+    'signing_key: super-secret',
+  ])('redacts common API and authorization assignment %j', (line) => {
+    const redacted = redactSecretLikeText(line);
+
+    expect(redacted).toContain(REDACTED_PLACEHOLDER);
+    expect(redacted).not.toContain('super-secret');
+  });
+
+  it.each([
+    'request_id=12345',
+    'client_id=public-client',
+    'signature_id=public-signature',
+    'notsignature=not-sensitive',
+    'limit=10',
+    'status=ready',
+  ])('leaves non-secret assignment %j unchanged', (line) => {
+    expect(redactSecretLikeText(line)).toBe(line);
+  });
+
+  it.each([
     'Contract deployed: CABC1234567890',
     'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
     'error: insufficient balance for account alice',
