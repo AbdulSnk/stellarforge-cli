@@ -73,3 +73,31 @@ test('error messages do not echo credential-bearing URLs', () => {
     },
   );
 });
+
+
+test('uses Stellar Quickstart local defaults when STELLAR_NETWORK=LOCAL', () => {
+  const config = getNetworkConfig({ STELLAR_NETWORK: 'LOCAL' });
+
+  assert.equal(config.network, 'local');
+  assert.equal(config.horizonUrl, 'http://127.0.0.1:8000');
+  assert.equal(config.rpcUrl, 'http://127.0.0.1:8000/rpc');
+  assert.equal(config.networkPassphrase, 'Standalone Network ; February 2017');
+});
+
+test('selects passphrase by network without requiring an explicit override', () => {
+  const testnet = getNetworkConfig({ STELLAR_NETWORK: 'TESTNET' });
+  const local = getNetworkConfig({ STELLAR_NETWORK: 'LOCAL' });
+
+  assert.equal(testnet.networkPassphrase, 'Test SDF Network ; September 2015');
+  assert.equal(local.networkPassphrase, 'Standalone Network ; February 2017');
+});
+
+test('allows explicit passphrase override for custom networks', () => {
+  const config = getNetworkConfig({
+    STELLAR_NETWORK: 'LOCAL',
+    STELLAR_NETWORK_PASSPHRASE: 'My Custom Passphrase',
+  });
+
+  assert.equal(config.network, 'local');
+  assert.equal(config.networkPassphrase, 'My Custom Passphrase');
+});

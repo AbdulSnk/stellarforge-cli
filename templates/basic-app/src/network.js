@@ -1,6 +1,7 @@
 const DEFAULT_HORIZON_URL = 'https://horizon-testnet.stellar.org';
 const DEFAULT_RPC_URL = 'https://soroban-testnet.stellar.org';
 const DEFAULT_NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
+const LOCAL_NETWORK_PASSPHRASE = 'Standalone Network ; February 2017';
 
 export const SUPPORTED_NETWORKS = Object.freeze({
   testnet: Object.freeze({
@@ -10,8 +11,8 @@ export const SUPPORTED_NETWORKS = Object.freeze({
   }),
   local: Object.freeze({
     horizonUrl: 'http://127.0.0.1:8000',
-    rpcUrl: 'http://127.0.0.1:8001',
-    networkPassphrase: DEFAULT_NETWORK_PASSPHRASE,
+    rpcUrl: 'http://127.0.0.1:8000/rpc',
+    networkPassphrase: LOCAL_NETWORK_PASSPHRASE,
   }),
 });
 

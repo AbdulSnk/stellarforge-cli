@@ -6,16 +6,82 @@ import {
   validateBackendConfig,
 } from './server.js';
 
+export const BACKEND_SHUTDOWN_TIMEOUT_MS = 5000;
+
+export function installGracefulShutdown(server, options = {}) {
+  const signalSource = options.signalSource ?? process;
+  const timeoutMs = options.timeoutMs ?? BACKEND_SHUTDOWN_TIMEOUT_MS;
+  const onShutdown = options.onShutdown;
+  let shuttingDown = false;
+  let forceTimer;
+
+  const removeListeners = () => {
+    signalSource.removeListener?.('SIGINT', handleSigint);
+    signalSource.removeListener?.('SIGTERM', handleSigterm);
+  };
+
+  const closeServer = () =>
+    new Promise((resolveClose) => {
+      server.close(() => resolveClose());
+    });
+
+  const shutdown = async (signal) => {
+    if (shuttingDown) {
+      return shuttingDown;
+    }
+
+    const inProgress = (async () => {
+      onShutdown?.(signal);
+      try {
+        forceTimer = setTimeout(() => {
+          server.closeIdleConnections?.();
+          server.closeAllConnections?.();
+        }, timeoutMs);
+        forceTimer.unref?.();
+
+        await closeServer();
+      } finally {
+        if (forceTimer) {
+          clearTimeout(forceTimer);
+          forceTimer = undefined;
+        }
+        removeListeners();
+      }
+    })();
+
+    shuttingDown = inProgress;
+    return inProgress;
+  };
+
+  const handleSigint = () => {
+    void shutdown('SIGINT');
+  };
+  const handleSigterm = () => {
+    void shutdown('SIGTERM');
+  };
+
+  signalSource.on?.('SIGINT', handleSigint);
+  signalSource.on?.('SIGTERM', handleSigterm);
+
+  return {
+    shutdown,
+    cleanup: removeListeners,
+    isShuttingDown: () => shuttingDown !== false,
+  };
+}
+
 export function startBackend(
   env = globalThis.process.env,
   listen = (server, port) => server.listen(port, '127.0.0.1'),
+  options = {},
 ) {
   const config = getBackendConfig(env);
   validateBackendConfig(config);
   const server = createBackendServer(env);
+  const shutdown = installGracefulShutdown(server, options.shutdown);
   const listener = listen(server, config.port);
 
-  return { config, listener, server };
+  return { config, listener, server, shutdown };
 }
 
 const invokedDirectly =

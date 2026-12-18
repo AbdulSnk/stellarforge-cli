@@ -108,9 +108,16 @@ export async function superviseTestProcesses(
   options: DevOrchestratorOptions = {},
 ): Promise<void> {
   const usesNpm = specs.some(isNpmInvocation);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
 
   try {
-    await superviseDevProcesses(specs, options);
+    await superviseDevProcesses(specs, {
+      ...options,
+      timeoutMs,
+      timeoutMessage:
+        options.timeoutMessage ??
+        `Generated project tests timed out after ${timeoutMs} ms.`,
+    });
   } catch (error) {
     if (!usesNpm || !(error instanceof SubprocessCliError)) {
       throw error;

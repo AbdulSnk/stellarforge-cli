@@ -38,9 +38,9 @@ The starter defaults to Stellar Testnet. The default network is selected explici
 supported network identifiers:
 
 - `testnet` (default) — Horizon `https://horizon-testnet.stellar.org`, RPC `https://soroban-testnet.stellar.org`, passphrase `Test SDF Network ; September 2015`
-- `local` — Horizon `http://127.0.0.1:8000`, RPC `http://127.0.0.1:8001`, passphrase `Test SDF Network ; September 2015`
+- `local` (Stellar Quickstart standalone) � Horizon `http://127.0.0.1:8000`, RPC `http://127.0.0.1:8000/rpc`, passphrase `Standalone Network ; February 2017`
 
-Override the selected network endpoints with `STELLAR_HORIZON_URL`, `STELLAR_RPC_URL`, or `STELLAR_NETWORK_PASSPHRASE` when needed; `.env.example` documents the defaults and contains only public Testnet values.
+The network passphrase is selected automatically from `STELLAR_NETWORK` (Testnet or Standalone). Override endpoints or passphrase with `STELLAR_HORIZON_URL`, `STELLAR_RPC_URL`, or `STELLAR_NETWORK_PASSPHRASE` when needed; `.env.example` documents the defaults and contains only public values.
 
 Endpoint overrides are validated before any request is made:
 

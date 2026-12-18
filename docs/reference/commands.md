@@ -185,6 +185,8 @@ When both are present, the Node.js project test workflow is selected first.
 
 StellarForge does not execute package script text directly. It delegates through npm or Cargo and preserves external-process failures. If npm or its supported launcher cannot be started, the failure is reported as a missing/permission-denied runtime prerequisite with the supported versions (`Node.js >=22.13.0 <25`, `npm >=10.9.0`) instead of being reported as a test-script failure. StellarForge never falls back to another package manager or installs tools automatically, and the message does not echo environment values.
 
+Generated Node.js and Cargo test workflows run with a bounded default wall-clock timeout of 5 minutes. If the timeout is reached, StellarForge sends graceful termination to the child process tree, waits a short grace period, then force-terminates remaining processes and reports a timeout-specific subprocess failure (exit code `3`). The default applies only to `stellarforge test`; `stellarforge dev` keeps its existing behavior. Internal automation can inject a shorter timeout through the command/supervisor option boundary without adding a public CLI flag.
+
 ### Exit behavior
 
 - `0` — test workflow completed successfully;
