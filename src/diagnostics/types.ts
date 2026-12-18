@@ -11,7 +11,7 @@ export interface DiagnosticResult {
 export interface DiagnosticCheck {
   readonly id: string;
   readonly label: string;
-  run(): DiagnosticResult;
+  run(remainingBudgetMs?: number): DiagnosticResult;
 }
 
 export interface DiagnosticSummary {

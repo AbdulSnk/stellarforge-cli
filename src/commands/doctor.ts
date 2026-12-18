@@ -2,6 +2,7 @@ import { Command } from 'commander';
 import { createDockerDiagnostic } from '../diagnostics/docker.js';
 import { createGitDiagnostic } from '../diagnostics/git.js';
 import { runDiagnostics } from '../diagnostics/run.js';
+import type { DiagnosticRunOptions } from '../diagnostics/run.js';
 import {
   createCargoDiagnostic,
   createRustDiagnostic,
@@ -24,6 +25,8 @@ export interface DoctorCommandOptions {
   readonly output?: TerminalOutput;
   readonly setExitCode?: (code: number) => void;
   readonly json?: boolean;
+  readonly diagnosticRunOptions?: DiagnosticRunOptions;
+  readonly totalBudgetMs?: number;
 }
 
 // Exported bounds for diagnostic text rendering.
@@ -160,12 +163,17 @@ export function createDoctorCommand(
   const setExitCode =
     options.setExitCode ?? ((code) => (process.exitCode = code));
   const isJsonMode = options.json ?? false;
+  const diagnosticRunOptions =
+    options.diagnosticRunOptions ??
+    (options.totalBudgetMs === undefined
+      ? undefined
+      : { totalBudgetMs: options.totalBudgetMs });
 
   return new Command('doctor')
     .description('Check the local StellarForge development environment.')
     .option('--json', 'Output as JSON')
     .action((cmdOptions) => {
-      const report = runDiagnostics(checks);
+      const report = runDiagnostics(checks, diagnosticRunOptions);
       const jsonMode = isJsonMode || cmdOptions.json;
 
       if (jsonMode) {

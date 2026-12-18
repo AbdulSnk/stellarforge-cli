@@ -61,8 +61,9 @@ export function createDockerDiagnostic(
   return {
     id: 'docker',
     label: 'Docker',
-    run(): DiagnosticResult {
-      const client = execute('docker', ['--version']);
+    run(remainingBudgetMs?: number): DiagnosticResult {
+      const startedAt = Date.now();
+      const client = execute('docker', ['--version'], remainingBudgetMs);
       const clientOutcome = classifyCommandResult(client);
 
       if (clientOutcome === 'timed-out') {
@@ -101,11 +102,15 @@ export function createDockerDiagnostic(
         };
       }
 
-      const daemon = execute('docker', [
-        'info',
-        '--format',
-        '{{.ServerVersion}}',
-      ]);
+      const remainingAfterClient =
+        remainingBudgetMs === undefined
+          ? undefined
+          : Math.max(1, remainingBudgetMs - (Date.now() - startedAt));
+      const daemon = execute(
+        'docker',
+        ['info', '--format', '{{.ServerVersion}}'],
+        remainingAfterClient,
+      );
       const daemonOutcome = classifyCommandResult(daemon);
 
       if (daemonOutcome === 'timed-out') {

@@ -10,6 +10,56 @@ import type {
   DiagnosticResult,
   DiagnosticSummary,
 } from './types.js';
+import { DIAGNOSTIC_TOTAL_TIMEOUT_MS } from './process.js';
+
+export interface DiagnosticRunOptions {
+  readonly totalTimeoutMs?: number;
+  readonly totalBudgetMs?: number;
+  readonly budgetMs?: number;
+  readonly wallClockBudgetMs?: number;
+  readonly maxDurationMs?: number;
+  readonly now?: () => number;
+}
+
+type DiagnosticRunConfiguration =
+  | DiagnosticRunOptions
+  | number;
+
+function normalizeBudget(
+  options: DiagnosticRunConfiguration,
+): { budgetMs: number; now: () => number } {
+  if (typeof options === 'number') {
+    return {
+      budgetMs: Number.isFinite(options)
+        ? Math.max(0, Math.ceil(options))
+        : DIAGNOSTIC_TOTAL_TIMEOUT_MS,
+      now: Date.now,
+    };
+  }
+
+  const configured = options.totalTimeoutMs ??
+    options.totalBudgetMs ??
+    options.budgetMs ??
+    options.wallClockBudgetMs ??
+    options.maxDurationMs ??
+    DIAGNOSTIC_TOTAL_TIMEOUT_MS;
+  return {
+    budgetMs: Number.isFinite(configured)
+      ? Math.max(0, Math.ceil(configured))
+      : DIAGNOSTIC_TOTAL_TIMEOUT_MS,
+    now: options.now ?? Date.now,
+  };
+}
+
+function timedOutCheckResult(check: DiagnosticCheck): DiagnosticResult {
+  return {
+    id: check.id,
+    label: check.label,
+    status: 'fail',
+    message: 'Diagnostic timed out before it could complete.',
+    remediation: 'Retry the doctor diagnostic with a responsive command environment.',
+  };
+}
 
 /**
  * Creates a safe fallback result when a diagnostic check fails unexpectedly.
@@ -88,20 +138,34 @@ function boundResult(result: DiagnosticResult): DiagnosticResult {
  */
 export function runDiagnostics(
   checks: readonly DiagnosticCheck[],
+  configuration: DiagnosticRunConfiguration = {},
 ): DiagnosticReport {
   // Snapshot registration order to prevent external array mutations from
   // affecting the execution sequence.
   const registeredChecks = [...checks];
 
   const results: DiagnosticResult[] = [];
+  const { budgetMs, now } = normalizeBudget(configuration);
+  const startedAt = now();
+  const deadline = startedAt + budgetMs;
 
   for (const check of registeredChecks) {
     let result: DiagnosticResult;
+    const remainingMs = deadline - now();
+
+    if (remainingMs <= 0) {
+      results.push(boundResult(timedOutCheckResult(check)));
+      continue;
+    }
 
     try {
-      result = check.run();
+      result = check.run(remainingMs);
     } catch {
       result = failedCheckResult(check);
+    }
+
+    if (now() >= deadline) {
+      result = timedOutCheckResult(check);
     }
 
     results.push(boundResult(result));
