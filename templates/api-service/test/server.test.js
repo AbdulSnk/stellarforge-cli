@@ -11,9 +11,12 @@ import {
   BASELINE_SECURITY_HEADERS,
   CORRELATION_ID_HEADER,
   createApiServer,
+  INITIALIZATION_TIMEOUT_MS,
   isJsonContentType,
+  MAX_INITIALIZATION_TIMEOUT_MS,
   MAX_REQUEST_BODY_BYTES,
   readJsonBody,
+  resolveInitializationTimeoutMs,
   REQUEST_ID_HEADER,
   resolveCorrelationId,
 } from '../src/server.js';
@@ -562,7 +565,7 @@ test('malformed, oversized, and multi-value correlation ids are replaced', async
       await response.json();
     }
 
-    const headers = new Headers();
+    const headers = new globalThis.Headers();
     headers.append('x-correlation-id', 'first');
     headers.append('x-correlation-id', 'second');
     const repeated = await globalThis.fetch(
@@ -793,57 +796,62 @@ test('preflight exposes only intended CORS methods and headers', async () => {
   }
 });
 
-test('JSON body validation rejects unsupported media types, malformed JSON, and oversized payloads', async () => {
-  const server = createApiServer({}, { maxBodyBytes: 128 });
+test('unsupported methods reject bodies before parsing', async () => {
+  const server = createApiServer({});
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
 
   try {
     const { port } = server.address();
     const secret = 'payload-secret-abc123';
-
-    const unsupported = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
+    const cases = [
+      { 'content-type': 'text/plain', body: secret },
       {
-        method: 'POST',
-        headers: { 'content-type': 'text/plain' },
-        body: secret,
-      },
-    );
-    assert.equal(unsupported.status, 415);
-    assert.deepEqual(await unsupported.json(), {
-      error: 'unsupported_media_type',
-    });
-
-    const malformed = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json; charset=utf-8' },
+        'content-type': 'application/json; charset=utf-8',
         body: `{"secret":"${secret}",`,
       },
-    );
-    assert.equal(malformed.status, 400);
-    const malformedPayload = await malformed.json();
-    assert.deepEqual(malformedPayload, { error: 'malformed_json' });
-    assert.doesNotMatch(JSON.stringify(malformedPayload), /abc123|payload-secret/);
-
-    const oversized = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
       {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        'content-type': 'application/json',
         body: JSON.stringify({ secret: secret.repeat(20) }),
       },
-    );
-    assert.equal(oversized.status, 413);
-    const oversizedPayload = await oversized.json();
-    assert.deepEqual(oversizedPayload, { error: 'payload_too_large' });
-    assert.doesNotMatch(JSON.stringify(oversizedPayload), /abc123|payload-secret/);
+    ];
+
+    for (const { 'content-type': contentType, body } of cases) {
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { method: 'POST', headers: { 'content-type': contentType }, body },
+      );
+      assert.equal(response.status, 404);
+      const payload = await response.json();
+      assert.deepEqual(payload, { error: 'not_found' });
+      assert.doesNotMatch(JSON.stringify(payload), /abc123|payload-secret/);
+    }
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
+  }
+});
+
+test('initialization timeout accepts only positive integer timer values', () => {
+  assert.equal(INITIALIZATION_TIMEOUT_MS, 1000);
+  assert.equal(resolveInitializationTimeoutMs(undefined), 1000);
+  assert.equal(resolveInitializationTimeoutMs(50), 50);
+  assert.equal(
+    resolveInitializationTimeoutMs(MAX_INITIALIZATION_TIMEOUT_MS),
+    MAX_INITIALIZATION_TIMEOUT_MS,
+  );
+
+  for (const invalid of [
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Infinity,
+    MAX_INITIALIZATION_TIMEOUT_MS + 1,
+    '100',
+  ]) {
+    assert.equal(resolveInitializationTimeoutMs(invalid), 1000);
   }
 });
 
@@ -900,6 +908,105 @@ test('JSON body reader enforces byte boundaries without unbounded buffering', as
     ),
     { ok: false, status: 415, error: 'unsupported_media_type' },
   );
+});
+
+test('exported JSON body reader rejects invalid byte limits before buffering', () => {
+  const invalidLimits = [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    0,
+    -1,
+    -MAX_REQUEST_BODY_BYTES,
+    1.5,
+    64.5,
+  ];
+
+  for (const invalidLimit of invalidLimits) {
+    const request = createFakeBodyRequest({
+      'content-type': 'application/json',
+    });
+
+    // A direct caller passing an unusable limit must fail closed instead of
+    // silently accepting an unbounded body.
+    assert.throws(
+      () => readJsonBody(request, invalidLimit),
+      RangeError,
+      `expected readJsonBody to reject the limit ${String(invalidLimit)}`,
+    );
+
+    // No request data is read or buffered when the limit is rejected.
+    assert.equal(request.resumed, undefined);
+    assert.equal(request.listenerCount('data'), 0);
+    assert.equal(request.listenerCount('end'), 0);
+    assert.equal(request.listenerCount('error'), 0);
+    assert.equal(request.listenerCount('aborted'), 0);
+  }
+});
+
+test('exported JSON body reader keeps the documented default limit and honors custom limits', async () => {
+  const wrapperOverhead = Buffer.byteLength(JSON.stringify({ data: '' }));
+  const atLimitPayload = {
+    data: 'x'.repeat(MAX_REQUEST_BODY_BYTES - wrapperOverhead),
+  };
+  const atLimitSerialized = JSON.stringify(atLimitPayload);
+  assert.equal(Buffer.byteLength(atLimitSerialized), MAX_REQUEST_BODY_BYTES);
+
+  // Omitting the limit keeps the documented 64 KiB default in force.
+  const atDefaultLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'content-length': String(MAX_REQUEST_BODY_BYTES),
+  });
+  const atDefaultLimitResult = readJsonBody(atDefaultLimit);
+  atDefaultLimit.emit('data', Buffer.from(atLimitSerialized));
+  atDefaultLimit.emit('end');
+  assert.deepEqual(await atDefaultLimitResult, {
+    ok: true,
+    value: atLimitPayload,
+  });
+
+  const overDefaultLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+  });
+  const overDefaultLimitResult = readJsonBody(overDefaultLimit);
+  overDefaultLimit.emit('data', Buffer.alloc(MAX_REQUEST_BODY_BYTES + 1, 0x78));
+  overDefaultLimit.emit('end');
+  assert.deepEqual(await overDefaultLimitResult, {
+    ok: false,
+    status: 413,
+    error: 'payload_too_large',
+  });
+  assert.equal(overDefaultLimit.resumed, true);
+
+  // A valid custom positive integer limit is honored at its exact boundary.
+  const customPayload = { a: 'b' };
+  const customSerialized = JSON.stringify(customPayload);
+  const customLimit = Buffer.byteLength(customSerialized);
+
+  const atCustomLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'content-length': String(customLimit),
+  });
+  const atCustomLimitResult = readJsonBody(atCustomLimit, customLimit);
+  atCustomLimit.emit('data', Buffer.from(customSerialized));
+  atCustomLimit.emit('end');
+  assert.deepEqual(await atCustomLimitResult, {
+    ok: true,
+    value: customPayload,
+  });
+
+  const overCustomLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+  });
+  const overCustomLimitResult = readJsonBody(overCustomLimit, customLimit);
+  overCustomLimit.emit('data', Buffer.from('x'.repeat(customLimit + 1)));
+  overCustomLimit.emit('end');
+  assert.deepEqual(await overCustomLimitResult, {
+    ok: false,
+    status: 413,
+    error: 'payload_too_large',
+  });
+  assert.equal(overCustomLimit.resumed, true);
 });
 
 test('graceful shutdown stops accepting work, drains once, and is idempotent', () => {

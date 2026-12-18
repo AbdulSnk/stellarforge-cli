@@ -13,7 +13,7 @@ function parseToolVersion(
   tool: 'rustc' | 'cargo',
 ): string | null {
   const match = new RegExp(
-    `^${tool} (\\d+)\\.(\\d+)\\.(\\d+)(?=$|[\\s(+-])`,
+    `^${tool} (\\d+)\\.(\\d+)\\.(\\d+)(?=$|\\r?\\n|-| \\()`,
     'i',
   ).exec(output.trim());
 
@@ -30,8 +30,8 @@ export function createRustDiagnostic(
   return {
     id: 'rust',
     label: 'Rust',
-    run(): DiagnosticResult {
-      const result = execute('rustc', ['--version']);
+    run(remainingBudgetMs?: number): DiagnosticResult {
+      const result = execute('rustc', ['--version'], remainingBudgetMs);
       const outcome = classifyCommandResult(result);
 
       if (outcome === 'timed-out') {
@@ -97,8 +97,8 @@ export function createCargoDiagnostic(
   return {
     id: 'cargo',
     label: 'Cargo',
-    run(): DiagnosticResult {
-      const result = execute('cargo', ['--version']);
+    run(remainingBudgetMs?: number): DiagnosticResult {
+      const result = execute('cargo', ['--version'], remainingBudgetMs);
       const outcome = classifyCommandResult(result);
 
       if (outcome === 'timed-out') {

@@ -6,6 +6,27 @@ Security applies to every contribution, with heightened review for filesystem, p
 
 Command arguments, paths, config, environment values, template data, process output, network responses, dependencies, and pull-request code must be validated before trusted use.
 
+## Child-Process Output Redaction Boundary
+
+StellarForge child-process output redaction is **defense-in-depth, not a guarantee**
+that arbitrary application logs cannot expose secrets. It recognizes common
+secret patterns, bearer and token formats, credential-bearing URLs, sensitive
+assignments, and exact environment values already known to the CLI.
+
+The CLI can redact exact values collected from the parent process environment
+because those values are supplied to the redactor as a source. It does not
+automatically parse arbitrary project files and cannot discover secrets that a
+child process loads internally from a `.env` file, another local file, or a
+secret store. A bare project-loaded secret value with no identifying label may
+therefore remain visible.
+
+Generated applications must never log secret values or credential-bearing URLs.
+Use structured logging that records operation, status, bounded identifiers, and
+non-sensitive configuration, but omit passwords, tokens, private keys, seed
+phrases, and credentials embedded in URLs. Contributors should treat application
+logs as untrusted and rely on redaction for mitigation rather than protection
+by guarantee.
+
 ## Required Practices
 
 - never concatenate untrusted input into shell commands;

@@ -34,6 +34,9 @@ export const DETERMINISTIC_LOCALE_ENVIRONMENT = {
 
 const CREDENTIAL_KEY_PATTERN =
   /(?:SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL|PRIVATE[_-]?KEY|API[_-]?KEY|ACCESS[_-]?KEY|AUTH)/i;
+// Query parameter names whose values are treated as sensitive URL credentials.
+const SENSITIVE_URL_QUERY_KEY =
+  /^(?:token|access_token|id_token|refresh_token|api[_-]?key|apikey|auth|authorization|signature|sig|jwt|password|passphrase|secret|client_secret)$/i;
 
 function normalizeEnvironmentKey(key: string): string {
   return key.toLowerCase();
@@ -94,24 +97,144 @@ export function buildSafeChildEnvironment(
   return environment;
 }
 
-export function collectRedactableEnvironmentValues(
-  source: NodeJS.ProcessEnv,
-): readonly string[] {
-  const values = new Set<string>();
+// Explicit resource budget for parent-environment value redaction. The
+// credential-key values are collected first, then generic long values, so a
+// large environment cannot starve a credential-named secret out of the
+// matcher. Exceeding either bound switches the redactor to fail-closed mode
+// (whole-line placeholder), which never prints an unbudgeted raw value.
+// Platform bounds: Windows caps a process environment block at about 32 KiB of
+// entries and values; POSIX allows more entries up to ARG_MAX (commonly
+// 128 KiB to 2 MiB). Capping at 256 patterns and 64 KiB of pattern bytes keeps
+// trie construction and memory bounded on every supported platform.
+export const MAX_REDACTION_PATTERNS = 256;
+export const MAX_REDACTION_PATTERN_TOTAL_BYTES = 64 * 1024;
+export const MIN_GENERIC_REDACTION_VALUE_LENGTH = 8;
+
+export interface EnvironmentRedactionPlan {
+  readonly values: readonly string[];
+  readonly totalBytes: number;
+  readonly failClosed: boolean;
+}
+
+interface RedactionCandidate {
+  readonly value: string;
+  readonly credential: boolean;
+  readonly bytes: number;
+}
+
+/**
+ * Builds the bounded set of parent-environment values that must be redacted
+ * from child output. Credential-named variables take priority over generic
+ * long values. When the explicit pattern count or byte budget is exceeded,
+ * `failClosed` is set so callers withhold all output instead of risking a raw
+ * value that did not fit in the matcher.
+ */
+export function collectEnvironmentRedactionPlan(
+  source: NodeJS.ProcessEnv = process.env,
+): EnvironmentRedactionPlan {
+  const byValue = new Map<string, RedactionCandidate>();
 
   for (const [key, value] of Object.entries(source)) {
+    if (value === undefined || value.length === 0) {
+      continue;
+    }
+
+    // Safe keys (including STELLAR_HORIZON_URL / STELLAR_RPC_URL) are still
+    // forwarded to child processes, but when their value is a URL carrying
+    // embedded credentials, only the credential components are registered for
+    // redaction so a child printing a password or token alone is covered.
+    if (isSafeEnvironmentKey(key)) {
+      for (const component of urlCredentialComponents(value)) {
+        values.add(component);
+      }
+      continue;
+    }
+
+    const credential = isCredentialEnvironmentKey(key);
     if (
-      value === undefined ||
-      value.length === 0 ||
-      isSafeEnvironmentKey(key)
+      !credential &&
+      value.length < MIN_GENERIC_REDACTION_VALUE_LENGTH
     ) {
       continue;
     }
 
-    if (value.length >= 8 || isCredentialEnvironmentKey(key)) {
-      values.add(value);
+    const existing = byValue.get(value);
+    if (existing !== undefined && existing.credential) {
+      continue;
+    }
+
+    byValue.set(value, {
+      value,
+      credential,
+      bytes: Buffer.byteLength(value, 'utf8'),
+    });
+  }
+
+  const candidates = [...byValue.values()].sort((left, right) => {
+    if (left.credential !== right.credential) {
+      return left.credential ? -1 : 1;
+    }
+
+    return right.value.length - left.value.length;
+  });
+
+  const values: string[] = [];
+  let totalBytes = 0;
+  let failClosed = false;
+
+  for (const candidate of candidates) {
+    const withinCount = values.length < MAX_REDACTION_PATTERNS;
+    const withinBytes =
+      totalBytes + candidate.bytes <= MAX_REDACTION_PATTERN_TOTAL_BYTES;
+
+    if (!withinCount || !withinBytes) {
+      failClosed = true;
+      continue;
+    }
+
+    values.push(candidate.value);
+    totalBytes += candidate.bytes;
+  }
+
+  return { values, totalBytes, failClosed };
+}
+
+/**
+ * Returns the unique parent-environment values to redact, credential-key
+ * values first and then longest-first. The result is bounded by
+ * MAX_REDACTION_PATTERNS and MAX_REDACTION_PATTERN_TOTAL_BYTES.
+ */
+export function collectRedactableEnvironmentValues(
+  source: NodeJS.ProcessEnv = process.env,
+): readonly string[] {
+  return collectEnvironmentRedactionPlan(source).values;
+}
+
+/**
+ * Extracts the credential-bearing components of a URL (the user-info password
+ * and any sensitive query parameter values) so they can be redacted even when
+ * a child process prints them in isolation. Ordinary hostnames, paths, and
+ * non-sensitive query values are not returned.
+ */
+function urlCredentialComponents(value: string): string[] {
+  const components: string[] = [];
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return components;
+  }
+
+  if (url.password) {
+    components.push(url.password);
+  }
+
+  for (const [key, val] of url.searchParams) {
+    if (val && SENSITIVE_URL_QUERY_KEY.test(key)) {
+      components.push(val);
     }
   }
 
-  return [...values].sort((left, right) => right.length - left.length);
+  return components;
+}
 }

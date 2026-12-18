@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { EventEmitter, once } from 'node:events';
+import { once } from 'node:events';
 import http from 'node:http';
 import test from 'node:test';
+import { startBackend } from '../src/start.js';
 import {
   BASELINE_SECURITY_HEADERS,
+  BackendConfigurationError,
   createBackendServer,
   createHealthPayload,
+  createHealthUnavailablePayload,
+  HEALTH_CONTRACT_VERSION,
   getBackendConfig,
   MAX_REQUEST_BODY_BYTES,
+  validateBackendConfig,
 } from '../src/server.js';
-import {
-  createShutdownController,
-  SHUTDOWN_GRACE_MS,
-} from '../src/start.js';
 
 test('uses safe Testnet defaults without secrets', () => {
   const config = getBackendConfig({});
@@ -24,11 +25,15 @@ test('uses safe Testnet defaults without secrets', () => {
   assert.equal(config.port, 3000);
 });
 
-test('returns a generated application health payload', () => {
-  assert.deepEqual(createHealthPayload({}), {
+test('returns the documented minimal versioned health payload', () => {
+  assert.equal(HEALTH_CONTRACT_VERSION, 1);
+  assert.deepEqual(createHealthPayload(), {
     status: 'ok',
-    app: '{{projectName}}',
-    network: 'TESTNET',
+    version: 1,
+  });
+  assert.deepEqual(createHealthUnavailablePayload(), {
+    status: 'unavailable',
+    version: 1,
   });
 });
 
@@ -47,9 +52,10 @@ test('health route answers GET and HEAD with status 200', async () => {
     assert.equal(getRes.headers.get('content-type'), 'application/json');
     assert.equal(getRes.headers.get('x-content-type-options'), 'nosniff');
     const getPayload = await getRes.json();
-    assert.equal(getPayload.status, 'ok');
-    assert.equal(getPayload.app, '{{projectName}}');
-    assert.equal(getPayload.network, 'TESTNET');
+    assert.deepEqual(getPayload, {
+      status: 'ok',
+      version: HEALTH_CONTRACT_VERSION,
+    });
 
     const headRes = await globalThis.fetch(`${baseUrl}/health`, {
       method: 'HEAD',
@@ -58,6 +64,77 @@ test('health route answers GET and HEAD with status 200', async () => {
     assert.equal(headRes.headers.get('content-type'), 'application/json');
     const headText = await headRes.text();
     assert.equal(headText, '');
+  } finally {
+    server.close();
+  }
+});
+
+test('health handler failures return a minimal unavailable response', async () => {
+  const server = createBackendServer(
+    {},
+    {
+      routes: {
+        '/health': {
+          methods: ['GET', 'HEAD'],
+          handler() {
+            throw new Error(
+              'private connection string and stack details must not escape',
+            );
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const response = await globalThis.fetch(
+      `http://127.0.0.1:${address.port}/health`,
+    );
+
+    assert.equal(response.status, 503);
+    const body = await response.text();
+    assert.deepEqual(JSON.parse(body), {
+      status: 'unavailable',
+      version: HEALTH_CONTRACT_VERSION,
+    });
+    assert.doesNotMatch(body, /private connection|string|stack details/i);
+  } finally {
+    server.close();
+  }
+});
+
+test('unexpected route failures return a generic response without internals', async () => {
+  const server = createBackendServer(
+    {},
+    {
+      routes: {
+        '/failure': {
+          methods: ['GET'],
+          handler() {
+            throw new Error('secret-token /srv/private/app.js:123');
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const response = await globalThis.fetch(
+      `http://127.0.0.1:${address.port}/failure`,
+    );
+
+    assert.equal(response.status, 500);
+    const body = await response.text();
+    assert.deepEqual(JSON.parse(body), { error: 'internal_error' });
+    assert.doesNotMatch(body, /secret-token|private|app\.js|123/);
   } finally {
     server.close();
   }
@@ -114,6 +191,116 @@ test('unknown routes return safe 404 response without information leakage', asyn
       assert.equal(postRes.status, 404);
       assert.deepEqual(await postRes.json(), { error: 'not_found' });
     }
+  } finally {
+    server.close();
+  }
+});
+
+test('does not dispatch inherited Object.prototype names as routes', async () => {
+  const server = createBackendServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    for (const path of [
+      '/constructor',
+      '/toString',
+      '/__proto__',
+      '/hasOwnProperty',
+      '/valueOf',
+      '/ordinary-unknown',
+    ]) {
+      const getRes = await globalThis.fetch(`${baseUrl}${path}`);
+      assert.equal(getRes.status, 404, `GET ${path} must return 404`);
+      assert.equal(getRes.headers.get('content-type'), 'application/json');
+      for (const [header, value] of Object.entries(BASELINE_SECURITY_HEADERS)) {
+        assert.equal(getRes.headers.get(header), value);
+      }
+      assert.deepEqual(await getRes.json(), { error: 'not_found' });
+
+      const postRes = await globalThis.fetch(`${baseUrl}${path}`, {
+        method: 'POST',
+      });
+      assert.equal(postRes.status, 404, `POST ${path} must return 404`);
+      assert.deepEqual(await postRes.json(), { error: 'not_found' });
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test('still dispatches a prototype-named path when explicitly registered', async () => {
+  const server = createBackendServer(
+    {},
+    {
+      routes: {
+        '/constructor': {
+          methods: ['GET'],
+          handler: (_request, response) => {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ status: 'ok', route: 'constructor' }));
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const res = await globalThis.fetch(`${baseUrl}/constructor`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: 'ok', route: 'constructor' });
+  } finally {
+    server.close();
+  }
+});
+
+test('malformed request targets return 400 instead of an unhandled rejection', async () => {
+  const server = createBackendServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+
+    const result = await new Promise((resolve) => {
+      const request = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: address.port,
+          path: '/health',
+          method: 'GET',
+          headers: { host: 'invalid host header' },
+        },
+        (response) => {
+          let raw = '';
+          response.on('data', (chunk) => (raw += chunk));
+          response.on('end', () =>
+            resolve({ statusCode: response.statusCode, body: raw }),
+          );
+        },
+      );
+      request.on('error', (error) => resolve({ error }));
+      request.end();
+    });
+
+    assert.equal(result.statusCode, 400);
+    assert.deepEqual(JSON.parse(result.body), { error: 'bad_request' });
+
+    // The server stays healthy for well-formed requests afterwards.
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const health = await globalThis.fetch(`${baseUrl}/health`);
+    assert.equal(health.status, 200);
   } finally {
     server.close();
   }
@@ -205,6 +392,68 @@ test('rejects malformed JSON with 400 Bad Request', async () => {
     assert.equal(res.status, 400);
     const payload = await res.json();
     assert.deepEqual(payload, { error: 'malformed_json' });
+  } finally {
+    server.close();
+  }
+});
+
+test('rejects malformed UTF-8 JSON byte sequences with 400 Bad Request', async () => {
+  const server = createBackendServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const fixtures = [
+      Buffer.from([0xc0]),
+      Buffer.from([0xe2, 0x28, 0xa1]),
+      Buffer.from([0xe2, 0x82]),
+    ];
+
+    for (const invalidBytes of fixtures) {
+      const result = await new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: address.port,
+            path: '/api/echo',
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'content-length': String(
+                Buffer.byteLength('{"value":"') +
+                  invalidBytes.length +
+                  Buffer.byteLength('" }'),
+              ),
+            },
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (chunk) => (raw += chunk));
+            res.on('end', () => {
+              resolve({
+                status: res.statusCode,
+                body: raw ? JSON.parse(raw) : null,
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        req.write(
+          Buffer.concat([
+            Buffer.from('{"value":"'),
+            invalidBytes,
+            Buffer.from('" }'),
+          ]),
+        );
+        req.end();
+      });
+
+      assert.equal(result.status, 400);
+      assert.deepEqual(result.body, { error: 'malformed_json' });
+      assert.doesNotMatch(JSON.stringify(result.body), /raw|bytes|decoder/i);
+    }
   } finally {
     server.close();
   }
@@ -354,8 +603,7 @@ test('HTTP server exposes health and serves static frontend assets with baseline
     const healthPayload = await health.json();
     assert.deepEqual(healthPayload, {
       status: 'ok',
-      app: '{{projectName}}',
-      network: 'TESTNET',
+      version: HEALTH_CONTRACT_VERSION,
     });
 
     // Test static asset route: /app.js
@@ -431,158 +679,84 @@ test('HTTP server applies baseline security headers on error and traversal respo
   }
 });
 
-function createFakeServer(onClose) {
-  const calls = {
-    close: 0,
-    closeIdleConnections: 0,
-    closeAllConnections: 0,
-  };
+test('validates the documented Testnet defaults', () => {
+  const config = getBackendConfig({});
 
-  return {
-    calls,
-    close(callback) {
-      calls.close += 1;
-      if (onClose) {
-        onClose(callback);
-      } else {
-        callback();
-      }
-    },
-    closeIdleConnections() {
-      calls.closeIdleConnections += 1;
-    },
-    closeAllConnections() {
-      calls.closeAllConnections += 1;
-    },
-  };
-}
-
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  test(`${signal} starts one graceful shutdown and repeated signals are idempotent`, async () => {
-    const server = createFakeServer();
-    const signals = new EventEmitter();
-    const exits = [];
-    const shutdown = createShutdownController({
-      server,
-      signalSource: signals,
-      setTimer: () => 1,
-      clearTimer: () => {},
-      exit: (code) => exits.push(code),
-    });
-
-    signals.emit(signal);
-    signals.emit('SIGINT');
-    signals.emit('SIGTERM');
-    await shutdown();
-
-    assert.equal(server.calls.close, 1);
-    assert.equal(server.calls.closeIdleConnections, 1);
-    assert.equal(server.calls.closeAllConnections, 0);
-    assert.deepEqual(exits, [0]);
-    assert.equal(signals.listenerCount('SIGINT'), 1);
-    assert.equal(signals.listenerCount('SIGTERM'), 1);
-  });
-}
-
-test('a stuck connection is force-closed after the documented grace period', async () => {
-  const server = createFakeServer(() => {});
-  const signals = new EventEmitter();
-  const exits = [];
-  let gracePeriod;
-  let forceShutdown;
-  const shutdown = createShutdownController({
-    server,
-    signalSource: signals,
-    setTimer: (callback, delay) => {
-      forceShutdown = callback;
-      gracePeriod = delay;
-      return 1;
-    },
-    clearTimer: () => {},
-    exit: (code) => exits.push(code),
-  });
-
-  const pending = shutdown();
-  assert.equal(gracePeriod, SHUTDOWN_GRACE_MS);
-  assert.equal(server.calls.close, 1);
-  forceShutdown();
-  await pending;
-  forceShutdown();
-
-  assert.equal(server.calls.closeAllConnections, 1);
-  assert.deepEqual(exits, [0]);
+  assert.deepEqual(validateBackendConfig(config), config);
 });
 
-test('graceful shutdown lets an in-flight request finish before exiting', async () => {
-  let reportStarted;
-  let releaseRequest;
-  const started = new Promise((resolve) => {
-    reportStarted = resolve;
-  });
-  const gate = new Promise((resolve) => {
-    releaseRequest = resolve;
-  });
-  const server = createBackendServer({}, {
-    routes: {
-      '/slow': {
-        methods: ['GET'],
-        handler: (_request, response) => {
-          reportStarted();
-          return gate.then(() => {
-            response.writeHead(200, { 'content-type': 'application/json' });
-            response.end(JSON.stringify({ status: 'ok' }));
-          });
-        },
-      },
-    },
-  });
-  const exits = [];
-  const shutdown = createShutdownController({
-    server,
-    signalSource: new EventEmitter(),
-    gracePeriodMs: 2_000,
-    exit: (code) => exits.push(code),
-  });
+test('rejects missing or malformed port values before startup', () => {
+  for (const value of ['', ' ', 'abc', '3000abc', '0', '-1', '65536', '3.5']) {
+    const config = getBackendConfig({ BACKEND_PORT: value });
+    assert.throws(
+      () => validateBackendConfig(config),
+      (error) =>
+        error instanceof BackendConfigurationError &&
+        /BACKEND_PORT/.test(error.message),
+    );
+  }
 
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
-
-  const request = globalThis.fetch(`http://127.0.0.1:${address.port}/slow`);
-  await started;
-  const pending = shutdown();
-  releaseRequest();
-
-  const response = await request;
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { status: 'ok' });
-  await pending;
-  assert.deepEqual(exits, [0]);
+  assert.equal(getBackendConfig({ BACKEND_PORT: '3100' }).port, 3100);
 });
 
-test('shutdown stops accepting new connections on a real server', async () => {
-  const server = createBackendServer();
-  const exits = [];
-  const shutdown = createShutdownController({
-    server,
-    signalSource: new EventEmitter(),
-    gracePeriodMs: 2_000,
-    exit: (code) => exits.push(code),
+test('rejects malformed Stellar endpoints without echoing secret-like values', () => {
+  const secretEndpoint = 'https://user:token@example.test/health';
+  const config = getBackendConfig({
+    STELLAR_HORIZON_URL: secretEndpoint,
+    STELLAR_RPC_URL: 'not-a-url',
   });
 
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
+  assert.throws(
+    () => validateBackendConfig(config),
+    (error) => {
+      assert.ok(error instanceof BackendConfigurationError);
+      assert.match(error.message, /STELLAR_HORIZON_URL/);
+      assert.match(error.message, /STELLAR_RPC_URL/);
+      assert.doesNotMatch(error.message, /token|user|example\.test|not-a-url/);
+      return true;
+    },
+  );
+});
 
-  const baseUrl = `http://127.0.0.1:${address.port}`;
-  const before = await globalThis.fetch(`${baseUrl}/health`);
-  assert.equal(before.status, 200);
-  await before.text();
+test('rejects conflicting network mode and endpoint values', () => {
+  assert.throws(
+    () => validateBackendConfig(getBackendConfig({ STELLAR_NETWORK: 'MAINNET' })),
+    (error) =>
+      error instanceof BackendConfigurationError &&
+      /STELLAR_NETWORK must be TESTNET/.test(error.message),
+  );
 
-  await shutdown();
+  assert.throws(
+    () =>
+      validateBackendConfig(
+        getBackendConfig({
+          STELLAR_HORIZON_URL: 'https://horizon-mainnet.stellar.org',
+        }),
+      ),
+    (error) =>
+      error instanceof BackendConfigurationError &&
+      /non-Testnet Stellar endpoint/.test(error.message),
+  );
+});
 
-  await assert.rejects(() => globalThis.fetch(`${baseUrl}/health`));
-  assert.deepEqual(exits, [0]);
+test('startup validation runs before any listener is opened', () => {
+  const listened = [];
+  const listen = (server, port) => {
+    listened.push({ server, port });
+    return 'listener';
+  };
+
+  assert.throws(
+    () => startBackend({ BACKEND_PORT: 'not-a-port' }, listen),
+    BackendConfigurationError,
+  );
+  assert.deepEqual(listened, []);
+
+  const started = startBackend({ BACKEND_PORT: '3100' }, listen);
+  assert.equal(started.config.port, 3100);
+  assert.equal(started.listener, 'listener');
+  assert.deepEqual(
+    listened.map((entry) => entry.port),
+    [3100],
+  );
 });

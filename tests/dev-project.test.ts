@@ -1,14 +1,73 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { superviseDevProcesses } from '../src/dev/orchestrator.js';
 import { ValidationCliError } from '../src/errors/errors.js';
 import { createNpmInvocation } from '../src/process/npm.js';
 import {
+  MAX_PACKAGE_JSON_BYTES,
+  MAX_PACKAGE_PROCESS_LABEL_LENGTH,
+  readPackageJsonManifest,
   resolveDevProcessPlan,
   resolveProjectPath,
   resolveProjectRoot,
 } from '../src/dev/project.js';
-import { withTempDirectory } from './helpers/index.js';
+import {
+  createCapturedTerminalOutput,
+  createTempDirectoryFixture,
+  withTempDirectory,
+} from './helpers/index.js';
+import { MockChildProcess } from './helpers/mock-child-process.js';
+
+function packageJsonWithBytes(bytes: readonly number[]): Buffer {
+  return Buffer.concat([
+    Buffer.from(
+      '{"name":"demo","scripts":{"dev":"node dev.js"},"note":"',
+    ),
+    Buffer.from(bytes),
+    Buffer.from('"}'),
+  ]);
+}
+
+function canCreateSymlink(): boolean {
+  const fixture = createTempDirectoryFixture();
+  try {
+    const target = join(fixture.path, 'target');
+    writeFileSync(target, 'link-target');
+    symlinkSync(target, join(fixture.path, 'link'));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fixture.cleanup();
+  }
+}
+
+const symlinksSupported = canCreateSymlink();
+
+function captureValidationMessage(action: () => unknown): string {
+  try {
+    action();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ValidationCliError);
+    return (error as Error).message;
+  }
+
+  throw new Error('Expected the resolver to reject the project.');
+}
+
+function writeDevManifestOfSize(root: string, size: number): string {
+  const base = JSON.stringify({
+    name: 'demo',
+    scripts: { dev: 'node dev.js' },
+  });
+  const padding = size - Buffer.byteLength(base);
+  expect(padding).toBeGreaterThanOrEqual(0);
+
+  const content = base + ' '.repeat(padding);
+  writeFileSync(join(root, 'package.json'), content);
+  return content;
+}
 
 describe('development project plan', () => {
   it('selects a safe npm start script from a generated Node project', () =>
@@ -31,6 +90,62 @@ describe('development project plan', () => {
         args: npm.args,
         cwd: root,
       });
+    }));
+
+  it.each([
+    'a'.repeat(MAX_PACKAGE_PROCESS_LABEL_LENGTH + 1),
+    'name\ninjected',
+    'name\u202Ereversed',
+    'name\u001B[31mred',
+  ])('uses the bounded fallback label for unsafe package name %j', (name) =>
+    withTempDirectory(async (root) => {
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name, scripts: { dev: 'node dev.js' } }),
+      );
+
+      const spec = resolveDevProcessPlan(root)[0];
+
+      expect(spec?.label).toBe('app');
+      expect(spec?.label.length).toBeLessThanOrEqual(
+        MAX_PACKAGE_PROCESS_LABEL_LENGTH,
+      );
+      expect(spec?.label).not.toMatch(/[\r\n\u202A-\u202E]/);
+
+      if (spec === undefined) {
+        throw new Error('Expected a dev process plan.');
+      }
+
+      const child = new MockChildProcess();
+      const captured = createCapturedTerminalOutput();
+      const running = superviseDevProcesses([spec], {
+        output: captured.output,
+        spawnProcess: () => child,
+      });
+      child.stdout.write('status\n');
+      child.exitWith(0);
+      await running;
+
+      const lines = captured.stdoutText().split(/\r?\n/).filter(Boolean);
+      expect(lines).toEqual(['[app] status']);
+      expect(lines.every((line) => line.length <= 64)).toBe(true);
+    }),
+  );
+
+  it('keeps safe package names visible within the label limit', () =>
+    withTempDirectory((root) => {
+      const name = 'scope/my-app';
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name, scripts: { dev: 'node dev.js' } }),
+      );
+
+      const [spec] = resolveDevProcessPlan(root);
+
+      expect(spec?.label).toBe(name);
+      expect(spec?.label.length).toBeLessThanOrEqual(
+        MAX_PACKAGE_PROCESS_LABEL_LENGTH,
+      );
     }));
 
   it('prefers an explicit dev script and never executes package script text itself', () =>
@@ -198,6 +313,211 @@ describe('development project plan', () => {
         expect(arg).not.toContain(projectRoot);
       }
     }));
+
+  it('accepts a package.json exactly at the documented byte limit', () =>
+    withTempDirectory((root) => {
+      const content = writeDevManifestOfSize(root, MAX_PACKAGE_JSON_BYTES);
+      expect(Buffer.byteLength(content)).toBe(MAX_PACKAGE_JSON_BYTES);
+
+      const [spec] = resolveDevProcessPlan(root);
+      expect(spec).toMatchObject({ cwd: root });
+    }));
+
+  it('rejects an oversized package.json without echoing its path or content', () =>
+    withTempDirectory((root) => {
+      const content = writeDevManifestOfSize(root, MAX_PACKAGE_JSON_BYTES + 1);
+      expect(Buffer.byteLength(content)).toBe(MAX_PACKAGE_JSON_BYTES + 1);
+
+      const readMessage = (): string => {
+        try {
+          resolveDevProcessPlan(root);
+          return '';
+        } catch (error) {
+          expect(error).toBeInstanceOf(ValidationCliError);
+          return (error as Error).message;
+        }
+      };
+
+      const message = readMessage();
+      expect(message).toContain('package.json exceeds');
+      expect(message).toContain(`${MAX_PACKAGE_JSON_BYTES} bytes`);
+      expect(message).not.toContain(root);
+      expect(message).not.toContain('node dev.js');
+    }));
+
+  it('keeps a missing manifest distinguishable from a directory entry', () =>
+    withTempDirectory((root) => {
+      writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+
+      const missing = captureValidationMessage(() =>
+        resolveDevProcessPlan(root),
+      );
+      expect(missing).toContain('No package.json was found');
+
+      mkdirSync(join(root, 'package.json'));
+      const invalid = captureValidationMessage(() =>
+        resolveDevProcessPlan(root),
+      );
+      expect(invalid).toContain('must be a regular project file');
+      expect(invalid).not.toContain(root);
+    }));
+
+  it('applies the regular-file policy in the shared manifest reader', () =>
+    withTempDirectory((root) => {
+      const packagePath = join(root, 'package.json');
+      mkdirSync(packagePath);
+
+      expect(() => readPackageJsonManifest(packagePath)).toThrow(
+        'must be a regular project file',
+      );
+    }));
+
+  it.skipIf(!symlinksSupported)(
+    'rejects a file symlink as package.json without reading its target',
+    () =>
+      withTempDirectory((root) => {
+        const target = join(root, 'outside-manifest.json');
+        writeFileSync(
+          target,
+          JSON.stringify({
+            name: 'target',
+            scripts: { dev: 'NODE_DEV_SYMLINK_TARGET_MARKER' },
+          }),
+        );
+        symlinkSync(target, join(root, 'package.json'));
+
+        const message = captureValidationMessage(() =>
+          resolveDevProcessPlan(root),
+        );
+        expect(message).toContain('not a symbolic link');
+        expect(message).not.toContain(root);
+        expect(message).not.toContain(target);
+        expect(message).not.toContain('NODE_DEV_SYMLINK_TARGET_MARKER');
+      }),
+  );
+
+  it.skipIf(!symlinksSupported)(
+    'rejects a dangling package.json symlink instead of treating it as missing',
+    () =>
+      withTempDirectory((root) => {
+        const target = join(root, 'missing-target.json');
+        symlinkSync(target, join(root, 'package.json'));
+
+        const message = captureValidationMessage(() =>
+          resolveDevProcessPlan(root),
+        );
+        expect(message).toContain('not a symbolic link');
+        expect(message).not.toContain('No package.json was found');
+        expect(message).not.toContain(root);
+        expect(message).not.toContain(target);
+      }),
+  );
+
+  it.skipIf(!symlinksSupported)(
+    'rejects a directory symlink in place of package.json',
+    () =>
+      withTempDirectory((root) => {
+        const target = join(root, 'manifest-directory');
+        mkdirSync(target);
+        symlinkSync(
+          target,
+          join(root, 'package.json'),
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+
+        const message = captureValidationMessage(() =>
+          resolveDevProcessPlan(root),
+        );
+        expect(message).toContain('not a symbolic link');
+        expect(message).not.toContain(root);
+        expect(message).not.toContain(target);
+      }),
+  );
+
+  it.each([
+    ['malformed leading byte', [0xff]],
+    ['malformed continuation byte', [0x80]],
+    ['truncated multi-byte sequence', [0xe2, 0x82]],
+  ])('rejects package.json with %s before selecting scripts', (_name, bytes) =>
+    withTempDirectory((root) => {
+      writeFileSync(join(root, 'package.json'), packageJsonWithBytes(bytes));
+
+      const message = captureValidationMessage(() =>
+        resolveDevProcessPlan(root),
+      );
+      expect(message).toContain('package.json is not valid UTF-8');
+      expect(message).not.toContain(root);
+      expect(message).not.toContain('node dev.js');
+    }),
+  );
+
+  it.each([
+    [
+      'top-level duplicate',
+      '{"name":"demo","name":"other","scripts":{"dev":"node dev.js"}}',
+    ],
+    [
+      'repeated scripts',
+      '{"name":"demo","scripts":{"dev":"node a.js"},"scripts":{"dev":"node b.js"}}',
+    ],
+    [
+      'repeated dev',
+      '{"name":"demo","scripts":{"dev":"node a.js","dev":"node b.js"}}',
+    ],
+    [
+      'nested duplicate',
+      '{"name":"demo","scripts":{"dev":"node dev.js"},"extra":{"a":1,"a":2}}',
+    ],
+    [
+      'escaped duplicate key',
+      '{"name":"demo","scripts":{"dev":"node a.js"},"script\\u0073":{"dev":"node b.js"}}',
+    ],
+  ])('rejects %s before selecting scripts', (_name, content) =>
+    withTempDirectory((root) => {
+      writeFileSync(join(root, 'package.json'), content);
+
+      const message = captureValidationMessage(() =>
+        resolveDevProcessPlan(root),
+      );
+      expect(message).toMatch(/duplicate key/);
+      expect(message).not.toContain(root);
+      expect(message).not.toContain('node a.js');
+    }),
+  );
+
+  it('does not spawn a subprocess for duplicate-key or invalid UTF-8 manifests', async () => {
+    const spawnMock = vi.fn();
+    const captured = createCapturedTerminalOutput();
+
+    await withTempDirectory(async (root) => {
+      writeFileSync(join(root, 'package.json'), packageJsonWithBytes([0x80]));
+      const utf8Command = createDevCommand({
+        cwd: () => root,
+        output: captured.output,
+        spawnProcess: spawnMock as never,
+      });
+
+      await expect(utf8Command.parseAsync(['node', 'dev'])).rejects.toThrow(
+        'not valid UTF-8',
+      );
+      expect(spawnMock).not.toHaveBeenCalled();
+
+      writeFileSync(
+        join(root, 'package.json'),
+        '{"name":"demo","scripts":{"dev":"a"},"scripts":{"dev":"b"}}',
+      );
+      const duplicateCommand = createDevCommand({
+        cwd: () => root,
+        output: captured.output,
+        spawnProcess: spawnMock as never,
+      });
+
+      await expect(
+        duplicateCommand.parseAsync(['node', 'dev']),
+      ).rejects.toThrow(/duplicate key/);
+      expect(spawnMock).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('project discovery filesystem boundaries', () => {
