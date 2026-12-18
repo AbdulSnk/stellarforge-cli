@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import {
   isPackageJsonMissing,
+  packageProcessLabel,
   readPackageJsonManifest,
   resolveProjectPath,
   selectProjectRoot,
@@ -57,15 +58,10 @@ function resolveNodeTestPlan(projectRoot: string): DevProcessSpec | undefined {
     );
   }
 
-  const projectName =
-    typeof projectPackage.name === 'string' && projectPackage.name.length > 0
-      ? projectPackage.name
-      : 'app';
-
   const npm = createNpmInvocation(['run', 'test']);
 
   return {
-    label: `${projectName}:test`,
+    label: packageProcessLabel(projectPackage.name, ':test'),
     command: npm.command,
     args: npm.args,
     cwd: projectRoot,
@@ -88,14 +84,12 @@ function resolveCargoTestPlan(projectRoot: string): DevProcessSpec | undefined {
 export function resolveTestProcessPlan(cwd: string): readonly DevProcessSpec[] {
   const projectRoot = selectProjectRoot(cwd, 'test');
   const nodePlan = resolveNodeTestPlan(projectRoot);
-
-  if (nodePlan !== undefined) {
-    return [nodePlan];
-  }
-
   const cargoPlan = resolveCargoTestPlan(projectRoot);
-  if (cargoPlan !== undefined) {
-    return [cargoPlan];
+  const plans = [nodePlan, cargoPlan].filter(
+    (plan): plan is DevProcessSpec => plan !== undefined,
+  );
+  if (plans.length > 0) {
+    return plans;
   }
 
   throw new ValidationCliError(
@@ -107,23 +101,27 @@ export async function superviseTestProcesses(
   specs: readonly DevProcessSpec[],
   options: DevOrchestratorOptions = {},
 ): Promise<void> {
-  const usesNpm = specs.some(isNpmInvocation);
+  if (specs.length === 0) {
+    throw new ValidationCliError('No test processes are configured.');
+  }
 
-  try {
-    await superviseDevProcesses(specs, options);
-  } catch (error) {
-    if (!usesNpm || !(error instanceof SubprocessCliError)) {
-      throw error;
+  for (const spec of specs) {
+    try {
+      await superviseDevProcesses([spec], options);
+    } catch (error) {
+      if (!isNpmInvocation(spec) || !(error instanceof SubprocessCliError)) {
+        throw error;
+      }
+
+      const failure = classifyNpmInvocationError(error.cause);
+
+      if (failure === undefined) {
+        throw error;
+      }
+
+      throw new SubprocessCliError(npmInvocationRemediation(failure), {
+        cause: error,
+      });
     }
-
-    const failure = classifyNpmInvocationError(error.cause);
-
-    if (failure === undefined) {
-      throw error;
-    }
-
-    throw new SubprocessCliError(npmInvocationRemediation(failure), {
-      cause: error,
-    });
   }
 }

@@ -1,13 +1,10 @@
-import {
-  closeSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  type Stats,
-} from 'node:fs';
+import { lstatSync, type Stats } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { ValidationCliError } from '../errors/errors.js';
+import {
+  MAX_PROJECT_MANIFEST_BYTES,
+  readManifestSnapshot,
+} from '../manifest-snapshot.js';
 import { GENERATED_MARKER_FILENAME } from '../generator/template-generation.js';
 import { createNpmInvocation } from '../process/npm.js';
 
@@ -22,7 +19,7 @@ export const MAX_PROJECT_ROOT_SEARCH_DEPTH = 8;
  * rejected before the full file is read or parsed. The limit is shared by both
  * resolvers so a manifest cannot slip through one command but not the other.
  */
-export const MAX_PACKAGE_JSON_BYTES = 512 * 1024;
+export const MAX_PACKAGE_JSON_BYTES = MAX_PROJECT_MANIFEST_BYTES;
 
 function packageJsonTooLargeMessage(): string {
   return (
@@ -135,6 +132,22 @@ interface ProjectPackage {
   readonly scripts?: unknown;
 }
 
+export const MAX_PACKAGE_PROCESS_LABEL_LENGTH = 64;
+
+export function packageProcessLabel(name: unknown, suffix = ''): string {
+  const fallback = `app${suffix}`;
+  if (
+    typeof name !== 'string' ||
+    name.length === 0 ||
+    name.length + suffix.length > MAX_PACKAGE_PROCESS_LABEL_LENGTH ||
+    !/^[A-Za-z0-9@._/-]+$/.test(name)
+  ) {
+    return fallback;
+  }
+
+  return `${name}${suffix}`;
+}
+
 function isAbsentEntryError(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -209,53 +222,31 @@ export function isPackageJsonMissing(packagePath: string): boolean {
  * rejected without loading its contents.
  */
 export function readPackageJsonManifest(packagePath: string): unknown {
-  if (!inspectPackageJsonEntry(packagePath)) {
+  const snapshot = readManifestSnapshot(packagePath);
+  if (snapshot.status === 'missing' || snapshot.status === 'unknown') {
     throw new ValidationCliError('package.json could not be read.');
   }
 
-  const buffer = Buffer.alloc(MAX_PACKAGE_JSON_BYTES + 1);
-  let descriptor: number | undefined;
-  let bytesRead = 0;
-
-  try {
-    descriptor = openSync(packagePath, 'r');
-    assertRegularPackageJson(fstatSync(descriptor));
-
-    while (bytesRead < buffer.length) {
-      const chunk = readSync(
-        descriptor,
-        buffer,
-        bytesRead,
-        buffer.length - bytesRead,
-        null,
-      );
-
-      if (chunk === 0) {
-        break;
-      }
-
-      bytesRead += chunk;
-    }
-  } catch (error) {
-    if (error instanceof ValidationCliError) {
-      throw error;
-    }
-
-    throw new ValidationCliError('package.json could not be read.', {
-      cause: error,
-    });
-  } finally {
-    if (descriptor !== undefined) {
-      closeSync(descriptor);
-    }
+  if (snapshot.status === 'not-regular') {
+    throw new ValidationCliError(
+      'package.json must be a regular project file, not a symbolic link or other non-regular entry.',
+    );
   }
 
-  if (bytesRead > MAX_PACKAGE_JSON_BYTES) {
+  if (snapshot.status === 'unreadable') {
+    throw new ValidationCliError('package.json could not be read.');
+  }
+
+  if (snapshot.status === 'too-large') {
     throw new ValidationCliError(packageJsonTooLargeMessage());
   }
 
+  if (snapshot.status === 'invalid-utf8') {
+    throw new ValidationCliError('package.json is not valid UTF-8.');
+  }
+
   try {
-    return JSON.parse(buffer.toString('utf8', 0, bytesRead));
+    return JSON.parse(snapshot.content) as unknown;
   } catch (error) {
     throw new ValidationCliError('package.json is not valid JSON.', {
       cause: error,
@@ -308,10 +299,7 @@ export function resolveDevProcessPlan(cwd: string): readonly DevProcessSpec[] {
   const script = selectDevelopmentScript(
     projectPackage.scripts as Record<string, unknown>,
   );
-  const label =
-    typeof projectPackage.name === 'string' && projectPackage.name.length > 0
-      ? projectPackage.name
-      : 'app';
+  const label = packageProcessLabel(projectPackage.name);
 
   const npm = createNpmInvocation(['run', script]);
 

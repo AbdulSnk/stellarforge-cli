@@ -1,12 +1,16 @@
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_TIMER_DELAY_MS,
   superviseDevProcesses,
   type DevSignalSource,
   type ManagedChildProcess,
 } from '../src/dev/orchestrator.js';
 import type { DevProcessSpec } from '../src/dev/project.js';
-import { SubprocessCliError } from '../src/errors/errors.js';
+import {
+  SubprocessCliError,
+  ValidationCliError,
+} from '../src/errors/errors.js';
 import { createCapturedTerminalOutput } from './helpers/index.js';
 
 class FakeChild implements ManagedChildProcess {
@@ -89,7 +93,58 @@ const SPEC: DevProcessSpec = {
   cwd: '/workspace',
 };
 
+const INVALID_TIMER_OPTIONS = [
+  { timeoutMs: -1 },
+  { timeoutMs: 0 },
+  { timeoutMs: 1.5 },
+  { timeoutMs: Number.NaN },
+  { timeoutMs: Number.POSITIVE_INFINITY },
+  { timeoutMs: MAX_TIMER_DELAY_MS + 1 },
+  { terminationGraceMs: -1 },
+  { terminationGraceMs: 0 },
+  { terminationGraceMs: 1.5 },
+  { terminationGraceMs: Number.NaN },
+  { terminationGraceMs: Number.POSITIVE_INFINITY },
+  { terminationGraceMs: MAX_TIMER_DELAY_MS + 1 },
+];
+
 describe('development process supervisor', () => {
+  it.each(INVALID_TIMER_OPTIONS)(
+    'rejects invalid timer options before registering or spawning: %j',
+    async (invalidOptions) => {
+      const signals = new FakeSignalSource();
+      let spawnCount = 0;
+
+      await expect(
+        superviseDevProcesses([SPEC], {
+          ...invalidOptions,
+          spawnProcess: () => {
+            spawnCount += 1;
+            return new FakeChild();
+          },
+          signalSource: signals,
+        }),
+      ).rejects.toBeInstanceOf(ValidationCliError);
+
+      expect(spawnCount).toBe(0);
+      expect(signals.has('SIGINT')).toBe(false);
+      expect(signals.has('SIGTERM')).toBe(false);
+    },
+  );
+
+  it('accepts Node’s maximum timer delay and completes cleanly', async () => {
+    const child = new FakeChild();
+    const running = superviseDevProcesses([SPEC], {
+      timeoutMs: MAX_TIMER_DELAY_MS,
+      terminationGraceMs: MAX_TIMER_DELAY_MS,
+      spawnProcess: () => child,
+      signalSource: new FakeSignalSource(),
+    });
+
+    child.emitExit(0, null);
+    await expect(running).resolves.toBeUndefined();
+  });
+
   it('uses filtered environment values, prefixes output, and resolves on clean exit', async () => {
     const child = new FakeChild();
     const captured = createCapturedTerminalOutput();
