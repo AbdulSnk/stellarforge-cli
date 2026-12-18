@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, resolve } from 'node:path';
 import { URL } from 'node:url';
+import { TextDecoder } from 'node:util';
 
 /**
  * Maximum request body size accepted by the backend (64 KiB).
@@ -223,12 +224,14 @@ export async function readJsonBody(
 
     request.on('end', () => {
       if (exceeded) return;
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (raw.trim().length === 0) {
-        resolveBody({});
-        return;
-      }
       try {
+        const raw = new TextDecoder('utf-8', { fatal: true }).decode(
+          Buffer.concat(chunks),
+        );
+        if (raw.trim().length === 0) {
+          resolveBody({});
+          return;
+        }
         const parsed = JSON.parse(raw);
         resolveBody(parsed);
       } catch {

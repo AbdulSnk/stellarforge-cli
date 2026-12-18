@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { clearTimeout, setTimeout } from 'node:timers';
+import { TextDecoder } from 'node:util';
 import { getConfig } from './config.js';
 import {
   createStellarBoundary,
@@ -142,7 +143,10 @@ export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
 
       let value;
       try {
-        value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const raw = new TextDecoder('utf-8', { fatal: true }).decode(
+          Buffer.concat(chunks),
+        );
+        value = JSON.parse(raw);
       } catch {
         resolveBody({ ok: false, status: 400, error: 'malformed_json' });
         return;

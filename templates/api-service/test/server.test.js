@@ -902,6 +902,41 @@ test('JSON body reader enforces byte boundaries without unbounded buffering', as
   );
 });
 
+test('JSON body reader rejects malformed UTF-8 byte sequences', async () => {
+  const fixtures = [
+    Buffer.from([0xc0]),
+    Buffer.from([0xe2, 0x28, 0xa1]),
+    Buffer.from([0xe2, 0x82]),
+  ];
+
+  for (const invalidBytes of fixtures) {
+    const request = createFakeBodyRequest({
+      'content-type': 'application/json',
+      'content-length': String(
+        Buffer.byteLength('{"value":"') +
+          invalidBytes.length +
+          Buffer.byteLength('" }'),
+      ),
+    });
+    const result = readJsonBody(request);
+    request.emit(
+      'data',
+      Buffer.concat([
+        Buffer.from('{"value":"'),
+        invalidBytes,
+        Buffer.from('" }'),
+      ]),
+    );
+    request.emit('end');
+
+    assert.deepEqual(await result, {
+      ok: false,
+      status: 400,
+      error: 'malformed_json',
+    });
+  }
+});
+
 test('graceful shutdown stops accepting work, drains once, and is idempotent', () => {
   assert.equal(SHUTDOWN_GRACE_MS, 10_000);
 

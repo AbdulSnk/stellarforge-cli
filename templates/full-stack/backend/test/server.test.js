@@ -397,6 +397,68 @@ test('rejects malformed JSON with 400 Bad Request', async () => {
   }
 });
 
+test('rejects malformed UTF-8 JSON byte sequences with 400 Bad Request', async () => {
+  const server = createBackendServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const fixtures = [
+      Buffer.from([0xc0]),
+      Buffer.from([0xe2, 0x28, 0xa1]),
+      Buffer.from([0xe2, 0x82]),
+    ];
+
+    for (const invalidBytes of fixtures) {
+      const result = await new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: address.port,
+            path: '/api/echo',
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'content-length': String(
+                Buffer.byteLength('{"value":"') +
+                  invalidBytes.length +
+                  Buffer.byteLength('" }'),
+              ),
+            },
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (chunk) => (raw += chunk));
+            res.on('end', () => {
+              resolve({
+                status: res.statusCode,
+                body: raw ? JSON.parse(raw) : null,
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        req.write(
+          Buffer.concat([
+            Buffer.from('{"value":"'),
+            invalidBytes,
+            Buffer.from('" }'),
+          ]),
+        );
+        req.end();
+      });
+
+      assert.equal(result.status, 400);
+      assert.deepEqual(result.body, { error: 'malformed_json' });
+      assert.doesNotMatch(JSON.stringify(result.body), /raw|bytes|decoder/i);
+    }
+  } finally {
+    server.close();
+  }
+});
+
 test('rejects oversized request bodies before unbounded buffering', async () => {
   // Test with a small maxBodyBytes boundary of 128 bytes
   const limit = 128;
