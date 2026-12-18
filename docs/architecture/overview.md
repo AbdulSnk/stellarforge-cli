@@ -76,5 +76,7 @@ The v1.0 MVP targets `new`, `doctor`, `dev`, `test`, and Testnet `deploy`, plus 
 - ADR-0001 — Project Architecture
 - ADR-0003 — Release and Versioning Strategy
 - ADR-0004 — Security Baseline
+- ADR-0005 — Project Configuration Contract
+- ADR-0006 — Dev/Test Child-Process Environment Passthrough Contract
 - Threat Model — `docs/architecture/threat-model.md`
 - Trust Boundaries — `docs/architecture/trust-boundaries.md`
