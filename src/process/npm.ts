@@ -61,6 +61,19 @@ function classifyNpmInvocationErrorWithDepth(
     return 'executable-not-found';
   }
 
+  // Windows cmd.exe launcher: cmd.exe itself starts successfully, but npm is
+  // not on PATH inside it, so cmd.exe exits non-zero with a "not recognized"
+  // message and there is no ENOENT cause to classify. Treat that as a
+  // missing-npm failure so the same actionable remediation applies.
+  if (
+    process.platform === 'win32' &&
+    /('npm'|"npm") is not (recognized|an (internal|external) command)/i.test(
+      error.message,
+    )
+  ) {
+    return 'executable-not-found';
+  }
+
   if (hasCode(error, 'EACCES') || hasCode(error, 'EPERM')) {
     return 'permission-denied';
   }

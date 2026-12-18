@@ -34,6 +34,9 @@ export const DETERMINISTIC_LOCALE_ENVIRONMENT = {
 
 const CREDENTIAL_KEY_PATTERN =
   /(?:SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL|PRIVATE[_-]?KEY|API[_-]?KEY|ACCESS[_-]?KEY|AUTH)/i;
+// Query parameter names whose values are treated as sensitive URL credentials.
+const SENSITIVE_URL_QUERY_KEY =
+  /^(?:token|access_token|id_token|refresh_token|api[_-]?key|apikey|auth|authorization|signature|sig|jwt|password|passphrase|secret|client_secret)$/i;
 
 function normalizeEnvironmentKey(key: string): string {
   return key.toLowerCase();
@@ -100,11 +103,18 @@ export function collectRedactableEnvironmentValues(
   const values = new Set<string>();
 
   for (const [key, value] of Object.entries(source)) {
-    if (
-      value === undefined ||
-      value.length === 0 ||
-      isSafeEnvironmentKey(key)
-    ) {
+    if (value === undefined || value.length === 0) {
+      continue;
+    }
+
+    // Safe keys (including STELLAR_HORIZON_URL / STELLAR_RPC_URL) are still
+    // forwarded to child processes, but when their value is a URL carrying
+    // embedded credentials, only the credential components are registered for
+    // redaction so a child printing a password or token alone is covered.
+    if (isSafeEnvironmentKey(key)) {
+      for (const component of urlCredentialComponents(value)) {
+        values.add(component);
+      }
       continue;
     }
 
@@ -114,4 +124,33 @@ export function collectRedactableEnvironmentValues(
   }
 
   return [...values].sort((left, right) => right.length - left.length);
+}
+
+/**
+ * Extracts the credential-bearing components of a URL (the user-info password
+ * and any sensitive query parameter values) so they can be redacted even when
+ * a child process prints them in isolation. Ordinary hostnames, paths, and
+ * non-sensitive query values are not returned.
+ */
+function urlCredentialComponents(value: string): string[] {
+  const components: string[] = [];
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return components;
+  }
+
+  if (url.password) {
+    components.push(url.password);
+  }
+
+  for (const [key, val] of url.searchParams) {
+    if (val && SENSITIVE_URL_QUERY_KEY.test(key)) {
+      components.push(val);
+    }
+  }
+
+  return components;
+}
 }
