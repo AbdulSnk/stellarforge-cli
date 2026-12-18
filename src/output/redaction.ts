@@ -19,7 +19,14 @@ const URL_WITH_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>?]*\?)([^\s"'<>]*)/gi;
  */
 function redactUrlQuery(query: string): string {
   return query.replace(/([^?&#=]+)=([^&#]*)/g, (match, key, value) => {
-    if (!TOKEN_QUERY_KEY.test(String(key))) {
+    let decodedKey = key;
+    try {
+      decodedKey = decodeURIComponent(String(key));
+    } catch {
+      // If decoding fails, use the original key; malformed encoding won't match TOKEN_QUERY_KEY
+    }
+
+    if (!TOKEN_QUERY_KEY.test(decodedKey)) {
       return match;
     }
 
