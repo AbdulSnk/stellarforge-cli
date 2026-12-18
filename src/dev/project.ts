@@ -270,8 +270,12 @@ function readProjectPackage(projectRoot: string): ProjectPackage {
   return readPackageJsonManifest(packagePath) as ProjectPackage;
 }
 
-function selectDevelopmentScript(scripts: Record<string, unknown>): string {
-  for (const candidate of ['dev', 'start', 'start:backend']) {
+export const SUPPORTED_DEVELOPMENT_SCRIPTS = ['dev', 'start', 'start:backend'] as const;
+
+export function findSupportedDevelopmentScript(
+  scripts: Record<string, unknown>,
+): string | undefined {
+  for (const candidate of SUPPORTED_DEVELOPMENT_SCRIPTS) {
     const value = scripts[candidate];
     // Blank and whitespace-only entries must not be selectable: npm treats
     // them as a successful no-op, so `stellarforge dev` would report a
@@ -279,6 +283,14 @@ function selectDevelopmentScript(scripts: Record<string, unknown>): string {
     if (typeof value === 'string' && value.trim().length > 0) {
       return candidate;
     }
+  }
+  return undefined;
+}
+
+function selectDevelopmentScript(scripts: Record<string, unknown>): string {
+  const selected = findSupportedDevelopmentScript(scripts);
+  if (selected !== undefined) {
+    return selected;
   }
 
   throw new ValidationCliError(
