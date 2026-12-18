@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, resolve } from 'node:path';
 import { URL } from 'node:url';
+import { TextDecoder } from 'node:util';
 
 /**
  * Maximum request body size accepted by the backend (64 KiB).
@@ -27,23 +28,137 @@ export const STATIC_MIME_TYPES = Object.freeze({
   '.ico': 'image/x-icon',
 });
 
+export const BACKEND_DEFAULTS = Object.freeze({
+  network: 'TESTNET',
+  horizonUrl: 'https://horizon-testnet.stellar.org',
+  rpcUrl: 'https://soroban-testnet.stellar.org',
+  port: 3000,
+});
+
+const SUPPORTED_NETWORK = 'TESTNET';
+const NON_TESTNET_HOST_PATTERN = /(?:^|[.-])(mainnet|pubnet|public)(?:[.-]|$)/i;
+
+export class BackendConfigurationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'BackendConfigurationError';
+  }
+}
+
+function parsePort(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    return Number.NaN;
+  }
+
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) {
+    return Number.NaN;
+  }
+
+  const port = Number(text);
+  return port >= 1 && port <= 65535 ? port : Number.NaN;
+}
+
+function parseEndpoint(name, value, errors) {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    errors.push(`${name} must be an absolute http(s) URL.`);
+    return undefined;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    errors.push(`${name} must be an absolute http(s) URL.`);
+    return undefined;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    errors.push(`${name} must use http or https.`);
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    errors.push(`${name} must not contain embedded credentials.`);
+  }
+  if (parsed.hostname.length === 0) {
+    errors.push(`${name} must include a host.`);
+  }
+
+  return parsed;
+}
+
+export function validateBackendConfig(config) {
+  const errors = [];
+  const network =
+    typeof config?.network === 'string'
+      ? config.network.trim().toUpperCase()
+      : '';
+
+  if (
+    !Number.isInteger(config?.port) ||
+    config.port < 1 ||
+    config.port > 65535
+  ) {
+    errors.push('BACKEND_PORT must be a decimal integer from 1 to 65535.');
+  }
+  if (network !== SUPPORTED_NETWORK) {
+    errors.push('STELLAR_NETWORK must be TESTNET for this starter.');
+  }
+
+  const endpoints = [
+    ['STELLAR_HORIZON_URL', config?.horizonUrl],
+    ['STELLAR_RPC_URL', config?.rpcUrl],
+  ];
+
+  for (const [name, value] of endpoints) {
+    const parsed = parseEndpoint(name, value, errors);
+    if (
+      parsed &&
+      network === SUPPORTED_NETWORK &&
+      NON_TESTNET_HOST_PATTERN.test(parsed.hostname)
+    ) {
+      errors.push(
+        `${name} points to a non-Testnet Stellar endpoint; this starter supports TESTNET only.`,
+      );
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new BackendConfigurationError(
+      `Invalid Full Stack backend configuration:\n- ${errors.join('\n- ')}`,
+    );
+  }
+
+  return config;
+}
+
 export function getBackendConfig(env = globalThis.process.env) {
   return {
-    network: env.STELLAR_NETWORK ?? 'TESTNET',
-    horizonUrl:
-      env.STELLAR_HORIZON_URL ?? 'https://horizon-testnet.stellar.org',
-    rpcUrl: env.STELLAR_RPC_URL ?? 'https://soroban-testnet.stellar.org',
-    port: Number.parseInt(env.BACKEND_PORT ?? '3000', 10),
+    network: env.STELLAR_NETWORK ?? BACKEND_DEFAULTS.network,
+    horizonUrl: env.STELLAR_HORIZON_URL ?? BACKEND_DEFAULTS.horizonUrl,
+    rpcUrl: env.STELLAR_RPC_URL ?? BACKEND_DEFAULTS.rpcUrl,
+    port: parsePort(env.BACKEND_PORT ?? BACKEND_DEFAULTS.port),
   };
 }
 
-export function createHealthPayload(env = {}) {
-  const config = getBackendConfig(env);
+/**
+ * Versioned public health contract.
+ *
+ * Keep this payload independent of runtime configuration and implementation
+ * details so generated frontends can rely on a stable, minimal response.
+ */
+export const HEALTH_CONTRACT_VERSION = 1;
 
+export function createHealthPayload() {
   return {
     status: 'ok',
-    app: '{{projectName}}',
-    network: config.network,
+    version: HEALTH_CONTRACT_VERSION,
+  };
+}
+
+export function createHealthUnavailablePayload() {
+  return {
+    status: 'unavailable',
+    version: HEALTH_CONTRACT_VERSION,
   };
 }
 
@@ -109,12 +224,14 @@ export async function readJsonBody(
 
     request.on('end', () => {
       if (exceeded) return;
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (raw.trim().length === 0) {
-        resolveBody({});
-        return;
-      }
       try {
+        const raw = new TextDecoder('utf-8', { fatal: true }).decode(
+          Buffer.concat(chunks),
+        );
+        if (raw.trim().length === 0) {
+          resolveBody({});
+          return;
+        }
         const parsed = JSON.parse(raw);
         resolveBody(parsed);
       } catch {
@@ -145,32 +262,48 @@ export function createRequestHandler(
       resolve(import.meta.dirname, '..', '..', 'frontend', 'src'),
   );
 
-  const routes = {
-    '/health': {
-      methods: ['GET', 'HEAD'],
-      handler: (_request, response) => {
-        sendJson(response, 200, createHealthPayload(env));
+  // Build the route table on a null prototype so route lookup can never
+  // resolve inherited Object.prototype members (e.g. `/constructor`,
+  // `/toString`) as if they were registered routes. Object.assign copies the
+  // caller-supplied options.routes own properties, preserving extension.
+  const routes = Object.assign(
+    Object.create(null),
+    {
+      '/health': {
+        methods: ['GET', 'HEAD'],
+        handler: (_request, response) => {
+          sendJson(response, 200, createHealthPayload(env));
+        },
+      },
+      '/api/echo': {
+        methods: ['POST'],
+        handler: async (request, response) => {
+          const body = await readJsonBody(request, response, maxBodyBytes);
+          if (body !== null) {
+            sendJson(response, 200, { status: 'ok', data: body });
+          }
+        },
       },
     },
-    '/api/echo': {
-      methods: ['POST'],
-      handler: async (request, response) => {
-        const body = await readJsonBody(request, response, maxBodyBytes);
-        if (body !== null) {
-          sendJson(response, 200, { status: 'ok', data: body });
-        }
-      },
-    },
-    ...options.routes,
-  };
+    options.routes,
+  );
 
   return async (request, response) => {
     const method = request.method ?? 'GET';
-    const parsedUrl = new URL(
-      request.url ?? '/',
-      `http://${request.headers.host ?? '127.0.0.1'}`,
-    );
-    const pathname = parsedUrl.pathname;
+
+    let pathname;
+    try {
+      const parsedUrl = new URL(
+        request.url ?? '/',
+        `http://${request.headers.host ?? '127.0.0.1'}`,
+      );
+      pathname = parsedUrl.pathname;
+    } catch {
+      // A malformed request target (including an invalid Host header) must
+      // produce a deterministic response, never an unhandled rejection.
+      sendJson(response, 400, { error: 'bad_request' });
+      return;
+    }
 
     // Reject early if declared Content-Length exceeds max limit
     const contentLengthHeader = request.headers['content-length'];
@@ -183,7 +316,7 @@ export function createRequestHandler(
       }
     }
 
-    const route = routes[pathname];
+    const route = Object.hasOwn(routes, pathname) ? routes[pathname] : undefined;
     if (route) {
       if (!route.methods.includes(method)) {
         sendJson(
@@ -200,7 +333,24 @@ export function createRequestHandler(
         return;
       }
 
-      await route.handler(request, response);
+      try {
+        await route.handler(request, response);
+      } catch {
+        // Never serialize thrown errors: they may contain secrets or internals.
+        if (response.destroyed || response.writableEnded) {
+          return;
+        }
+        if (response.headersSent) {
+          response.destroy();
+          return;
+        }
+
+        if (pathname === '/health') {
+          sendJson(response, 503, createHealthUnavailablePayload());
+        } else {
+          sendJson(response, 500, { error: 'internal_error' });
+        }
+      }
       return;
     }
 

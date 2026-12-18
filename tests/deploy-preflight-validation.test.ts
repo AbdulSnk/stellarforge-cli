@@ -6,8 +6,10 @@ import { resolveProjectConfig } from '../src/config/project.js';
 import type { DevProcessSpec } from '../src/dev/project.js';
 import {
   GENERATED_WASM_ARTIFACT_PATH,
+  MAX_WASM_ARTIFACT_SIZE_BYTES,
   resolveTestnetDeploymentPlan,
   runDeploymentPreflight,
+  WASM_MAGIC_HEADER,
 } from '../src/deployment/project.js';
 import { EXIT_CODES, runWithCliErrorBoundary } from '../src/errors/index.js';
 import {
@@ -97,19 +99,14 @@ describe('SW-161: deploy validation before subprocess side effects', () => {
         'secret-bearing field',
         { version: 1, secretKey: SECRET_STRKEY_FIXTURE },
       ],
-      ['unsupported network', { version: 1, network: 'mainnet' }],
+      ['unsupported network', { version: 1, network: 'local' }],
       ['raw identity', { version: 1, identity: SECRET_STRKEY_FIXTURE }],
     ])('rejects %s before invoking the executor', async (_name, config) => {
       await withTempDirectory(async (root) => {
         writeValidProject(root);
         writeConfig(root, config);
         expectZeroSubprocessSideEffects(
-          await runInvalidDeploy(root, [
-            '--network',
-            'testnet',
-            '--source',
-            'deployer',
-          ]),
+          await runInvalidDeploy(root, ['--source', 'deployer']),
         );
       });
     });
@@ -139,6 +136,70 @@ describe('SW-161: deploy validation before subprocess side effects', () => {
             'deployer',
           ]),
         );
+      }));
+
+    it('rejects an empty generated Wasm artifact before invoking the executor', async () =>
+      withTempDirectory(async (root) => {
+        writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+        const artifactPath = join(
+          root,
+          ...GENERATED_WASM_ARTIFACT_PATH.split('/'),
+        );
+        mkdirSync(dirname(artifactPath), { recursive: true });
+        writeFileSync(artifactPath, Buffer.alloc(0));
+
+        expectZeroSubprocessSideEffects(
+          await runInvalidDeploy(root, [
+            '--network',
+            'testnet',
+            '--source',
+            'deployer',
+          ]),
+        );
+      }));
+
+    it('rejects an oversized generated Wasm artifact before invoking the executor', async () =>
+      withTempDirectory(async (root) => {
+        writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+        const artifactPath = join(
+          root,
+          ...GENERATED_WASM_ARTIFACT_PATH.split('/'),
+        );
+        mkdirSync(dirname(artifactPath), { recursive: true });
+        const buf = Buffer.alloc(MAX_WASM_ARTIFACT_SIZE_BYTES + 1);
+        WASM_MAGIC_HEADER.copy(buf);
+        writeFileSync(artifactPath, buf);
+
+        const result = await runInvalidDeploy(root, [
+          '--network',
+          'testnet',
+          '--source',
+          'deployer',
+        ]);
+        expectZeroSubprocessSideEffects(result);
+        expect(result.stderr).toContain(
+          'exceeds the maximum allowed Soroban contract size',
+        );
+      }));
+
+    it('rejects an unexpected format artifact before invoking the executor', async () =>
+      withTempDirectory(async (root) => {
+        writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+        const artifactPath = join(
+          root,
+          ...GENERATED_WASM_ARTIFACT_PATH.split('/'),
+        );
+        mkdirSync(dirname(artifactPath), { recursive: true });
+        writeFileSync(artifactPath, 'not a valid wasm file\n');
+
+        const result = await runInvalidDeploy(root, [
+          '--network',
+          'testnet',
+          '--source',
+          'deployer',
+        ]);
+        expectZeroSubprocessSideEffects(result);
+        expect(result.stderr).toContain('not a valid WebAssembly binary');
       }));
 
     it('rejects stale generated Wasm output before invoking the executor', async () =>
@@ -247,7 +308,7 @@ describe('SW-161: deploy validation before subprocess side effects', () => {
         writeConfig(root, config);
         const captured = createCapturedTerminalOutput();
         const child = new FakeChildProcess();
-        const executor = vi.fn(() => child);
+        const executor = vi.fn((_spec: DevProcessSpec) => child);
         const command = createDeployCommand({
           cwd: () => root,
           output: captured.output,

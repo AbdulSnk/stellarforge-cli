@@ -1,11 +1,23 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import {
+  isPackageJsonMissing,
+  packageProcessLabel,
+  readPackageJsonManifest,
   resolveProjectPath,
-  resolveProjectRoot,
+  selectProjectRoot,
   type DevProcessSpec,
 } from '../dev/project.js';
-import { ValidationCliError } from '../errors/errors.js';
-import { createNpmInvocation } from '../process/npm.js';
+import {
+  superviseDevProcesses,
+  type DevOrchestratorOptions,
+} from '../dev/orchestrator.js';
+import { SubprocessCliError, ValidationCliError } from '../errors/errors.js';
+import {
+  classifyNpmInvocationError,
+  createNpmInvocation,
+  isNpmInvocation,
+  npmInvocationRemediation,
+} from '../process/npm.js';
 
 export { DETERMINISTIC_LOCALE_ENVIRONMENT } from '../dev/environment.js';
 
@@ -17,20 +29,11 @@ interface ProjectPackage {
 function resolveNodeTestPlan(projectRoot: string): DevProcessSpec | undefined {
   const packagePath = resolveProjectPath(projectRoot, 'package.json');
 
-  if (!existsSync(packagePath)) {
+  if (isPackageJsonMissing(packagePath)) {
     return undefined;
   }
 
-  let projectPackage: ProjectPackage;
-  try {
-    projectPackage = JSON.parse(
-      readFileSync(packagePath, 'utf8'),
-    ) as ProjectPackage;
-  } catch (error) {
-    throw new ValidationCliError('package.json is not valid JSON.', {
-      cause: error,
-    });
-  }
+  const projectPackage = readPackageJsonManifest(packagePath) as ProjectPackage;
 
   if (
     projectPackage.scripts === null ||
@@ -55,15 +58,10 @@ function resolveNodeTestPlan(projectRoot: string): DevProcessSpec | undefined {
     );
   }
 
-  const projectName =
-    typeof projectPackage.name === 'string' && projectPackage.name.length > 0
-      ? projectPackage.name
-      : 'app';
-
   const npm = createNpmInvocation(['run', 'test']);
 
   return {
-    label: `${projectName}:test`,
+    label: packageProcessLabel(projectPackage.name, ':test'),
     command: npm.command,
     args: npm.args,
     cwd: projectRoot,
@@ -84,19 +82,46 @@ function resolveCargoTestPlan(projectRoot: string): DevProcessSpec | undefined {
 }
 
 export function resolveTestProcessPlan(cwd: string): readonly DevProcessSpec[] {
-  const projectRoot = resolveProjectRoot(cwd);
+  const projectRoot = selectProjectRoot(cwd, 'test');
   const nodePlan = resolveNodeTestPlan(projectRoot);
-
-  if (nodePlan !== undefined) {
-    return [nodePlan];
-  }
-
   const cargoPlan = resolveCargoTestPlan(projectRoot);
-  if (cargoPlan !== undefined) {
-    return [cargoPlan];
+  const plans = [nodePlan, cargoPlan].filter(
+    (plan): plan is DevProcessSpec => plan !== undefined,
+  );
+  if (plans.length > 0) {
+    return plans;
   }
 
   throw new ValidationCliError(
-    'No supported StellarForge test workflow was found. Expected a package.json test script or a Cargo.toml workspace.',
+    'No supported StellarForge test workflow was found. Run `stellarforge test` from the generated project root or a nested directory inside it. Expected a package.json test script or a Cargo.toml workspace.',
   );
+}
+
+export async function superviseTestProcesses(
+  specs: readonly DevProcessSpec[],
+  options: DevOrchestratorOptions = {},
+): Promise<void> {
+  if (specs.length === 0) {
+    throw new ValidationCliError('No test processes are configured.');
+  }
+
+  for (const spec of specs) {
+    try {
+      await superviseDevProcesses([spec], options);
+    } catch (error) {
+      if (!isNpmInvocation(spec) || !(error instanceof SubprocessCliError)) {
+        throw error;
+      }
+
+      const failure = classifyNpmInvocationError(error.cause);
+
+      if (failure === undefined) {
+        throw error;
+      }
+
+      throw new SubprocessCliError(npmInvocationRemediation(failure), {
+        cause: error,
+      });
+    }
+  }
 }

@@ -1,4 +1,14 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  renameSync,
+  mkdirSync,
+  writeFileSync,
+  type Stats,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ValidationCliError } from '../src/errors/errors.js';
@@ -11,7 +21,57 @@ import {
   renderProjectValidationReport,
   runProjectValidationChecks,
 } from '../src/validate.js';
-import { createCapturedTerminalOutput, withTempDirectory } from './helpers/index.js';
+import {
+  MAX_PROJECT_MANIFEST_BYTES,
+  type ManifestSnapshotFileSystem,
+} from '../src/manifest-snapshot.js';
+import {
+  createCapturedTerminalOutput,
+  withTempDirectory,
+} from './helpers/index.js';
+
+function createManifestSnapshotFileSystem(
+  beforeLstat?: (path: string) => void,
+  beforeOpen?: (path: string) => void,
+): {
+  readonly fileSystem: ManifestSnapshotFileSystem;
+  readonly openedPaths: string[];
+  readonly readPaths: string[];
+} {
+  const descriptors = new Map<number, string>();
+  const openedPaths: string[] = [];
+  const readPaths: string[] = [];
+
+  return {
+    openedPaths,
+    readPaths,
+    fileSystem: {
+      lstat(path: string): Stats {
+        beforeLstat?.(path);
+        return lstatSync(path);
+      },
+      open(path, flags) {
+        beforeOpen?.(path);
+        const descriptor = openSync(path, flags);
+        descriptors.set(descriptor, path);
+        openedPaths.push(path);
+        return descriptor;
+      },
+      fstat: (descriptor) => fstatSync(descriptor),
+      read(descriptor, buffer, offset, length) {
+        const path = descriptors.get(descriptor);
+        if (path !== undefined) {
+          readPaths.push(path);
+        }
+        return readSync(descriptor, buffer, offset, length, null);
+      },
+      close(descriptor) {
+        descriptors.delete(descriptor);
+        closeSync(descriptor);
+      },
+    },
+  };
+}
 
 describe('project input validation', () => {
   it.each([
@@ -192,6 +252,16 @@ describe('local project validation contract (SW-201)', () => {
     );
   }
 
+  function packageJsonWithBytes(bytes: readonly number[]): Buffer {
+    return Buffer.concat([
+      Buffer.from(
+        '{"name":"demo","scripts":{"test":"vitest run"},"note":"',
+      ),
+      Buffer.from(bytes),
+      Buffer.from('"}'),
+    ]);
+  }
+
   it('reports a passing project with stable ids in deterministic order', () =>
     withTempDirectory((root) => {
       writeNodeManifest(root);
@@ -225,6 +295,84 @@ describe('local project validation contract (SW-201)', () => {
       expect(first).toEqual(second);
     }));
 
+  it('derives all findings from one package snapshot if the path is replaced afterward', () =>
+    withTempDirectory((root) => {
+      const packagePath = join(root, 'package.json');
+      const cargoPath = join(root, 'Cargo.toml');
+      writeFileSync(
+        packagePath,
+        JSON.stringify({ scripts: { test: 'vitest run' } }),
+      );
+      writeCargoManifest(root);
+      let replaced = false;
+      const fixture = createManifestSnapshotFileSystem((path) => {
+        if (path === cargoPath && !replaced) {
+          replaced = true;
+          const replacement = join(root, 'replacement-package.json');
+          writeFileSync(replacement, JSON.stringify({ scripts: { test: '' } }));
+          renameSync(replacement, packagePath);
+        }
+      });
+
+      const report = runProjectValidationChecks(root, fixture.fileSystem);
+
+      expect(fixture.openedPaths).toEqual([packagePath, cargoPath]);
+      expect([...new Set(fixture.readPaths)]).toEqual([packagePath, cargoPath]);
+      expect(
+        report.results.find(
+          (entry) => entry.id === 'project.package-json.parseable',
+        )?.status,
+      ).toBe('pass');
+      expect(
+        report.results.find(
+          (entry) => entry.id === 'project.package-json.scripts-test',
+        )?.status,
+      ).toBe('pass');
+    }));
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a manifest replaced between inspection and descriptor open',
+    () =>
+      withTempDirectory((root) => {
+        const packagePath = join(root, 'package.json');
+        writeFileSync(
+          packagePath,
+          JSON.stringify({ scripts: { test: 'vitest run' } }),
+        );
+        let replaced = false;
+        const fixture = createManifestSnapshotFileSystem(undefined, (path) => {
+          if (path === packagePath && !replaced) {
+            replaced = true;
+            const replacement = join(root, 'replacement-package.json');
+            writeFileSync(
+              replacement,
+              JSON.stringify({ scripts: { test: 'malicious replacement' } }),
+            );
+            renameSync(replacement, packagePath);
+          }
+        });
+
+        const report = runProjectValidationChecks(root, fixture.fileSystem);
+
+        expect(
+          report.results.find(
+            (entry) => entry.id === 'project.manifest-present',
+          )?.status,
+        ).toBe('pass');
+        expect(
+          report.results.find(
+            (entry) => entry.id === 'project.package-json.parseable',
+          )?.message,
+        ).toBe('package.json could not be read');
+        expect(
+          report.results.find(
+            (entry) => entry.id === 'project.package-json.scripts-test',
+          )?.status,
+        ).toBe('warn');
+        expect(fixture.readPaths).toEqual([]);
+      }),
+  );
+
   it('fails when no supported manifest exists', () =>
     withTempDirectory((root) => {
       const report = runProjectValidationChecks(root);
@@ -251,9 +399,32 @@ describe('local project validation contract (SW-201)', () => {
       expect(report.summary.requiredFailures).toBe(1);
     }));
 
+  it('reports invalid package.json UTF-8 consistently across its findings', () =>
+    withTempDirectory((root) => {
+      writeFileSync(
+        join(root, 'package.json'),
+        Buffer.from([0x7b, 0xff, 0x7d]),
+      );
+      const report = runProjectValidationChecks(root);
+
+      expect(
+        report.results.find(
+          (entry) => entry.id === 'project.package-json.parseable',
+        )?.message,
+      ).toBe('package.json is not valid UTF-8');
+      expect(
+        report.results.find(
+          (entry) => entry.id === 'project.package-json.scripts-test',
+        )?.status,
+      ).toBe('warn');
+    }));
+
   it('fails when package.json has no scripts object', () =>
     withTempDirectory((root) => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'demo' }));
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'demo' }),
+      );
       const report = runProjectValidationChecks(root);
 
       const parseable = report.results.find(
@@ -303,6 +474,21 @@ describe('local project validation contract (SW-201)', () => {
       expect(report.summary.requiredFailures).toBe(1);
     }));
 
+  it('rejects a Cargo.toml over the bounded snapshot size', () =>
+    withTempDirectory((root) => {
+      writeFileSync(
+        join(root, 'Cargo.toml'),
+        `[workspace]\n${' '.repeat(MAX_PROJECT_MANIFEST_BYTES)}`,
+      );
+      const report = runProjectValidationChecks(root);
+
+      expect(
+        report.results.find(
+          (entry) => entry.id === 'project.cargo-toml.parseable',
+        )?.message,
+      ).toBe('Cargo.toml could not be read');
+    }));
+
   it('fails for a Cargo.toml without [package] or [workspace]', () =>
     withTempDirectory((root) => {
       writeFileSync(join(root, 'Cargo.toml'), 'name = "demo"\n');
@@ -316,7 +502,10 @@ describe('local project validation contract (SW-201)', () => {
 
   it('fails when stellarforge.config.json has an invalid network value', () =>
     withTempDirectory((root) => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: {} }));
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ scripts: {} }),
+      );
       writeFileSync(
         join(root, 'stellarforge.config.json'),
         JSON.stringify({ version: 1, network: 'pubnet' }),
@@ -352,6 +541,68 @@ describe('local project validation contract (SW-201)', () => {
       expect(captured.stdoutText()).not.toContain('SENTINEL-SECRET');
       expect(captured.stdoutText()).not.toContain(root);
     }));
+
+  it.each([
+    ['malformed leading byte', [0xff]],
+    ['malformed continuation byte', [0x80]],
+    ['truncated multi-byte sequence', [0xe2, 0x82]],
+  ])('fails for package.json with %s inside a JSON string', (_name, bytes) =>
+    withTempDirectory((root) => {
+      writeFileSync(join(root, 'package.json'), packageJsonWithBytes(bytes));
+      const report = runProjectValidationChecks(root);
+
+      const parseable = report.results.find(
+        (entry) => entry.id === 'project.package-json.parseable',
+      );
+      expect(parseable?.status).toBe('fail');
+      expect(parseable?.message).toBe('package.json is not valid UTF-8');
+      expect(parseable?.message).not.toContain(root);
+      expect(parseable?.message).not.toContain('vitest run');
+      expect(report.summary.requiredFailures).toBe(1);
+    }),
+  );
+
+  it.each([
+    [
+      'top-level duplicate',
+      '{"name":"demo","name":"other","scripts":{"test":"vitest run"}}',
+    ],
+    [
+      'repeated scripts',
+      '{"name":"demo","scripts":{"test":"vitest run"},"scripts":{"test":"other"}}',
+    ],
+    [
+      'repeated test',
+      '{"name":"demo","scripts":{"test":"vitest run","test":"other"}}',
+    ],
+    [
+      'nested duplicate',
+      '{"name":"demo","scripts":{"test":"vitest run"},"extra":{"a":1,"a":2}}',
+    ],
+    [
+      'escaped duplicate key',
+      '{"name":"demo","scripts":{"test":"vitest run"},"script\\u0073":{"test":"other"}}',
+    ],
+  ])('fails validate for %s at any depth', (_name, content) =>
+    withTempDirectory((root) => {
+      writeFileSync(join(root, 'package.json'), content);
+      const report = runProjectValidationChecks(root);
+
+      const parseable = report.results.find(
+        (entry) => entry.id === 'project.package-json.parseable',
+      );
+      expect(parseable?.status).toBe('fail');
+      expect(parseable?.message).toMatch(/duplicate key/);
+      expect(parseable?.message).not.toContain(root);
+      expect(parseable?.message).not.toContain('vitest run');
+      expect(report.summary.requiredFailures).toBe(1);
+
+      const scriptsTest = report.results.find(
+        (entry) => entry.id === 'project.package-json.scripts-test',
+      );
+      expect(scriptsTest?.status).toBe('warn');
+    }),
+  );
 
   it('exits 0 for a valid project and 5 for a required failure', async () =>
     withTempDirectory(async (root) => {

@@ -76,6 +76,21 @@ The CLI must treat these as untrusted or context-dependent inputs:
 - do not add telemetry involving sensitive data without a separate decision;
 - test failure paths for accidental disclosure.
 
+### Dev/Test Environment Passthrough
+
+**Threat:** A project-declared passthrough name or a declared env file smuggles credential-like or code-injection-sensitive values into the dev/test child processes (and everything they spawn), or surfaces those values in child output, CI logs, or error messages.
+
+**Mitigations:**
+
+- the child environment is built from the fixed `SAFE_ENVIRONMENT_KEYS` allowlist, never from the whole parent environment;
+- project-specific variables require explicit opt-in (a declared passthrough name allowlist and/or declared env files); nothing is auto-loaded;
+- code-injection-sensitive names (`NODE_OPTIONS` and equivalents) and toolchain/locale-resolution names are denied regardless of declaration;
+- credential-like names are never forwarded from the ambient environment; credential-like values are permitted only inside an explicitly declared env file and are always redacted from output;
+- every value injected by the passthrough contract is added to the redaction set regardless of length, and validation errors name keys only, never values;
+- env files are parsed in-process with no shell, bounded to 64 KiB, required to be regular files inside the project root, and rejected on duplicate keys or ambiguous paths.
+
+See [ADR-0006](../adr/ADR-0006-dev-test-environment-passthrough-contract.md) for the proposed opt-in contract and its decision record.
+
 ### Malicious or Unexpected Configuration
 
 **Threat:** Configuration causes unsafe paths, executables, networks, or behavior.

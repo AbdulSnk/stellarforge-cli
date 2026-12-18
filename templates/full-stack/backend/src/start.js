@@ -1,77 +1,123 @@
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { createBackendServer, getBackendConfig } from './server.js';
+import { fileURLToPath } from 'node:url';
+import {
+  createBackendServer,
+  getBackendConfig,
+  validateBackendConfig,
+} from './server.js';
 
-export const SHUTDOWN_GRACE_MS = 5_000;
+export const BACKEND_SHUTDOWN_TIMEOUT_MS = 5000;
 
-export function createShutdownController({
-  server,
-  gracePeriodMs = SHUTDOWN_GRACE_MS,
-  signalSource = globalThis.process,
-  setTimer = setTimeout,
-  clearTimer = clearTimeout,
-  exit = () => {},
-} = {}) {
-  let shutdownPromise;
+export function installGracefulShutdown(server, options = {}) {
+  const signalSource = options.signalSource ?? process;
+  const timeoutMs = options.timeoutMs ?? BACKEND_SHUTDOWN_TIMEOUT_MS;
+  const onShutdown = options.onShutdown;
+  let shuttingDown = false;
+  let forceTimer;
 
-  const onSignal = () => {
-    void shutdown();
+  const removeListeners = () => {
+    signalSource.removeListener?.('SIGINT', handleSigint);
+    signalSource.removeListener?.('SIGTERM', handleSigterm);
   };
 
-  function shutdown() {
-    if (shutdownPromise) {
-      return shutdownPromise;
-    }
-
-    shutdownPromise = new Promise((resolveShutdown) => {
-      let settled = false;
-      let forceTimer;
-
-      const finish = () => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimer(forceTimer);
-        resolveShutdown();
-        exit(0);
-      };
-
-      forceTimer = setTimer(() => {
-        server.closeAllConnections?.();
-        finish();
-      }, gracePeriodMs);
-
-      try {
-        server.close(finish);
-      } catch {
-        finish();
-      }
-      server.closeIdleConnections?.();
+  const closeServer = () =>
+    new Promise((resolveClose) => {
+      server.close(() => resolveClose());
     });
 
-    return shutdownPromise;
-  }
+  const shutdown = async (signal) => {
+    if (shuttingDown) {
+      return shuttingDown;
+    }
 
-  signalSource.on('SIGINT', onSignal);
-  signalSource.on('SIGTERM', onSignal);
+    const inProgress = (async () => {
+      onShutdown?.(signal);
+      try {
+        forceTimer = setTimeout(() => {
+          server.closeIdleConnections?.();
+          server.closeAllConnections?.();
+        }, timeoutMs);
+        forceTimer.unref?.();
 
-  return shutdown;
+        await closeServer();
+      } finally {
+        if (forceTimer) {
+          clearTimeout(forceTimer);
+          forceTimer = undefined;
+        }
+        removeListeners();
+      }
+    })();
+
+    shuttingDown = inProgress;
+    return inProgress;
+  };
+
+  const handleSigint = () => {
+    void shutdown('SIGINT');
+  };
+  const handleSigterm = () => {
+    void shutdown('SIGTERM');
+  };
+
+  signalSource.on?.('SIGINT', handleSigint);
+  signalSource.on?.('SIGTERM', handleSigterm);
+
+  return {
+    shutdown,
+    cleanup: removeListeners,
+    isShuttingDown: () => shuttingDown !== false,
+  };
 }
 
-export function startBackendServer(options = {}) {
-  const config = getBackendConfig();
-  const server = createBackendServer();
-  const shutdown = createShutdownController({ server, ...options });
-
-  server.listen(config.port, '127.0.0.1');
-
-  return { config, server, shutdown };
-}
-
-if (
-  process.argv[1] &&
-  pathToFileURL(resolve(process.argv[1])).href === import.meta.url
+export function startBackend(
+  env = globalThis.process.env,
+  listen = (server, port) => server.listen(port, '127.0.0.1'),
+  options = {},
 ) {
-  startBackendServer();
+  const config = getBackendConfig(env);
+  validateBackendConfig(config);
+  const server = createBackendServer(env);
+
+  // Listen failures (EADDRINUSE, invalid bind address, ...) are emitted as
+  // asynchronously as an `error` event, after this function returns. Handle
+  // them here so they produce a controlled, curated failure instead of an
+  // unhandled EventEmitter error and a stack trace that the surrounding
+  // try/catch cannot observe.
+  server.on('error', (error) => {
+    if (error && error.code === 'EADDRINUSE') {
+      globalThis.console.error(
+        `Unable to start backend: port ${config.port} is already in use.`,
+      );
+    } else if (
+      error &&
+      (error.code === 'EACCES' || error.code === 'EADDRNOTAVAIL')
+    ) {
+      globalThis.console.error(
+        `Unable to start backend: cannot bind to ${config.host ?? '127.0.0.1'}:${config.port}.`,
+      );
+    } else {
+      globalThis.console.error('Unable to start the backend.');
+    }
+    process.exitCode = 1;
+  });
+
+  const listener = listen(server, config.port);
+
+  return { config, listener, server, shutdown };
+}
+
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (invokedDirectly) {
+  try {
+    startBackend();
+  } catch (error) {
+    console.error(
+      error instanceof Error ? error.message : 'Backend startup failed.',
+    );
+    process.exitCode = 1;
+  }
 }
