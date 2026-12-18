@@ -196,6 +196,116 @@ test('unknown routes return safe 404 response without information leakage', asyn
   }
 });
 
+test('does not dispatch inherited Object.prototype names as routes', async () => {
+  const server = createBackendServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    for (const path of [
+      '/constructor',
+      '/toString',
+      '/__proto__',
+      '/hasOwnProperty',
+      '/valueOf',
+      '/ordinary-unknown',
+    ]) {
+      const getRes = await globalThis.fetch(`${baseUrl}${path}`);
+      assert.equal(getRes.status, 404, `GET ${path} must return 404`);
+      assert.equal(getRes.headers.get('content-type'), 'application/json');
+      for (const [header, value] of Object.entries(BASELINE_SECURITY_HEADERS)) {
+        assert.equal(getRes.headers.get(header), value);
+      }
+      assert.deepEqual(await getRes.json(), { error: 'not_found' });
+
+      const postRes = await globalThis.fetch(`${baseUrl}${path}`, {
+        method: 'POST',
+      });
+      assert.equal(postRes.status, 404, `POST ${path} must return 404`);
+      assert.deepEqual(await postRes.json(), { error: 'not_found' });
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test('still dispatches a prototype-named path when explicitly registered', async () => {
+  const server = createBackendServer(
+    {},
+    {
+      routes: {
+        '/constructor': {
+          methods: ['GET'],
+          handler: (_request, response) => {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ status: 'ok', route: 'constructor' }));
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const res = await globalThis.fetch(`${baseUrl}/constructor`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: 'ok', route: 'constructor' });
+  } finally {
+    server.close();
+  }
+});
+
+test('malformed request targets return 400 instead of an unhandled rejection', async () => {
+  const server = createBackendServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+
+    const result = await new Promise((resolve) => {
+      const request = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: address.port,
+          path: '/health',
+          method: 'GET',
+          headers: { host: 'invalid host header' },
+        },
+        (response) => {
+          let raw = '';
+          response.on('data', (chunk) => (raw += chunk));
+          response.on('end', () =>
+            resolve({ statusCode: response.statusCode, body: raw }),
+          );
+        },
+      );
+      request.on('error', (error) => resolve({ error }));
+      request.end();
+    });
+
+    assert.equal(result.statusCode, 400);
+    assert.deepEqual(JSON.parse(result.body), { error: 'bad_request' });
+
+    // The server stays healthy for well-formed requests afterwards.
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const health = await globalThis.fetch(`${baseUrl}/health`);
+    assert.equal(health.status, 200);
+  } finally {
+    server.close();
+  }
+});
+
 test('POST /api/echo accepts valid JSON and enforces method boundary', async () => {
   const server = createBackendServer();
   server.listen(0, '127.0.0.1');

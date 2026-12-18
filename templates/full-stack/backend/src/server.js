@@ -259,32 +259,48 @@ export function createRequestHandler(
       resolve(import.meta.dirname, '..', '..', 'frontend', 'src'),
   );
 
-  const routes = {
-    '/health': {
-      methods: ['GET', 'HEAD'],
-      handler: (_request, response) => {
-        sendJson(response, 200, createHealthPayload(env));
+  // Build the route table on a null prototype so route lookup can never
+  // resolve inherited Object.prototype members (e.g. `/constructor`,
+  // `/toString`) as if they were registered routes. Object.assign copies the
+  // caller-supplied options.routes own properties, preserving extension.
+  const routes = Object.assign(
+    Object.create(null),
+    {
+      '/health': {
+        methods: ['GET', 'HEAD'],
+        handler: (_request, response) => {
+          sendJson(response, 200, createHealthPayload(env));
+        },
+      },
+      '/api/echo': {
+        methods: ['POST'],
+        handler: async (request, response) => {
+          const body = await readJsonBody(request, response, maxBodyBytes);
+          if (body !== null) {
+            sendJson(response, 200, { status: 'ok', data: body });
+          }
+        },
       },
     },
-    '/api/echo': {
-      methods: ['POST'],
-      handler: async (request, response) => {
-        const body = await readJsonBody(request, response, maxBodyBytes);
-        if (body !== null) {
-          sendJson(response, 200, { status: 'ok', data: body });
-        }
-      },
-    },
-    ...options.routes,
-  };
+    options.routes,
+  );
 
   return async (request, response) => {
     const method = request.method ?? 'GET';
-    const parsedUrl = new URL(
-      request.url ?? '/',
-      `http://${request.headers.host ?? '127.0.0.1'}`,
-    );
-    const pathname = parsedUrl.pathname;
+
+    let pathname;
+    try {
+      const parsedUrl = new URL(
+        request.url ?? '/',
+        `http://${request.headers.host ?? '127.0.0.1'}`,
+      );
+      pathname = parsedUrl.pathname;
+    } catch {
+      // A malformed request target (including an invalid Host header) must
+      // produce a deterministic response, never an unhandled rejection.
+      sendJson(response, 400, { error: 'bad_request' });
+      return;
+    }
 
     // Reject early if declared Content-Length exceeds max limit
     const contentLengthHeader = request.headers['content-length'];
@@ -297,7 +313,7 @@ export function createRequestHandler(
       }
     }
 
-    const route = routes[pathname];
+    const route = Object.hasOwn(routes, pathname) ? routes[pathname] : undefined;
     if (route) {
       if (!route.methods.includes(method)) {
         sendJson(
