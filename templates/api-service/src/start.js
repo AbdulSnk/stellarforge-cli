@@ -6,11 +6,28 @@ import { createApiServer } from './server.js';
 
 export const SHUTDOWN_GRACE_MS = 10_000;
 
+// Node.js treats timer delays above 2^31 - 1 ms as out of range and schedules
+// them as near-immediate timers, which would force-close active requests
+// almost immediately instead of honoring a long drain window.
+export const MAX_SHUTDOWN_GRACE_MS = 2_147_483_647;
+
+function resolveGraceMs(options) {
+  const requested = options.graceMs;
+  if (
+    typeof requested === 'number' &&
+    Number.isFinite(requested) &&
+    requested > 0
+  ) {
+    return Math.min(requested, MAX_SHUTDOWN_GRACE_MS);
+  }
+  // Zero, negative, non-finite, and non-number values fall back to the
+  // documented default; an over-maximum value is clamped so it cannot
+  // trigger an immediate forced shutdown.
+  return SHUTDOWN_GRACE_MS;
+}
+
 export function registerGracefulShutdown(server, options = {}) {
-  const graceMs =
-    Number.isFinite(options.graceMs) && options.graceMs > 0
-      ? options.graceMs
-      : SHUTDOWN_GRACE_MS;
+  const graceMs = resolveGraceMs(options);
   const signalSource = options.signalSource ?? globalThis.process;
   const signals = options.signals ?? ['SIGINT', 'SIGTERM'];
   const exit = options.exit ?? ((code) => globalThis.process.exit(code));
