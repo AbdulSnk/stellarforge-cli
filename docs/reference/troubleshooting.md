@@ -266,6 +266,17 @@ If it persists, collect the non-sensitive details listed in [Still blocked?](#st
 
 StellarForge errors are designed not to render raw secrets. Do not paste private keys, seed phrases, wallet seed material, access tokens, full environment dumps, or complete credential-bearing environment values into public issues.
 
+Output redaction is best-effort defense-in-depth, not a guarantee that every
+application log is sanitized. The CLI recognizes common secret formats and exact
+values from its parent environment. It does not read arbitrary project `.env`
+files or other local secret stores inside a child process. A child application
+can load a secret without that value being known to StellarForge.
+
+Generated applications should not print passwords, access or refresh tokens,
+private keys, seed phrases, signing keys, or credential-bearing URLs. Prefer
+structured logs that identify actions and non-sensitive IDs without recording
+credential values.
+
 If you believe a secret disclosure is caused by a vulnerability, follow [SECURITY.md](../../SECURITY.md) instead of opening a public issue.
 
 ## Cancelled operation
