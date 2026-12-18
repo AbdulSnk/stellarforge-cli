@@ -1,11 +1,12 @@
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
-import { createDevCommand } from '../src/commands/dev.js';
+import { describe, expect, it } from 'vitest';
+import { superviseDevProcesses } from '../src/dev/orchestrator.js';
 import { ValidationCliError } from '../src/errors/errors.js';
 import { createNpmInvocation } from '../src/process/npm.js';
 import {
   MAX_PACKAGE_JSON_BYTES,
+  MAX_PACKAGE_PROCESS_LABEL_LENGTH,
   readPackageJsonManifest,
   resolveDevProcessPlan,
   resolveProjectPath,
@@ -16,6 +17,7 @@ import {
   createTempDirectoryFixture,
   withTempDirectory,
 } from './helpers/index.js';
+import { MockChildProcess } from './helpers/mock-child-process.js';
 
 function packageJsonWithBytes(bytes: readonly number[]): Buffer {
   return Buffer.concat([
@@ -88,6 +90,62 @@ describe('development project plan', () => {
         args: npm.args,
         cwd: root,
       });
+    }));
+
+  it.each([
+    'a'.repeat(MAX_PACKAGE_PROCESS_LABEL_LENGTH + 1),
+    'name\ninjected',
+    'name\u202Ereversed',
+    'name\u001B[31mred',
+  ])('uses the bounded fallback label for unsafe package name %j', (name) =>
+    withTempDirectory(async (root) => {
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name, scripts: { dev: 'node dev.js' } }),
+      );
+
+      const spec = resolveDevProcessPlan(root)[0];
+
+      expect(spec?.label).toBe('app');
+      expect(spec?.label.length).toBeLessThanOrEqual(
+        MAX_PACKAGE_PROCESS_LABEL_LENGTH,
+      );
+      expect(spec?.label).not.toMatch(/[\r\n\u202A-\u202E]/);
+
+      if (spec === undefined) {
+        throw new Error('Expected a dev process plan.');
+      }
+
+      const child = new MockChildProcess();
+      const captured = createCapturedTerminalOutput();
+      const running = superviseDevProcesses([spec], {
+        output: captured.output,
+        spawnProcess: () => child,
+      });
+      child.stdout.write('status\n');
+      child.exitWith(0);
+      await running;
+
+      const lines = captured.stdoutText().split(/\r?\n/).filter(Boolean);
+      expect(lines).toEqual(['[app] status']);
+      expect(lines.every((line) => line.length <= 64)).toBe(true);
+    }),
+  );
+
+  it('keeps safe package names visible within the label limit', () =>
+    withTempDirectory((root) => {
+      const name = 'scope/my-app';
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name, scripts: { dev: 'node dev.js' } }),
+      );
+
+      const [spec] = resolveDevProcessPlan(root);
+
+      expect(spec?.label).toBe(name);
+      expect(spec?.label.length).toBeLessThanOrEqual(
+        MAX_PACKAGE_PROCESS_LABEL_LENGTH,
+      );
     }));
 
   it('prefers an explicit dev script and never executes package script text itself', () =>

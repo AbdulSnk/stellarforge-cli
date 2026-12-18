@@ -29,9 +29,8 @@
  * remediation is bounded (200 characters) like every other CLI diagnostic.
  */
 
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { TextDecoder } from 'node:util';
 import { loadProjectConfig } from './config/project.js';
 import {
   isPackageJsonMissing,
@@ -40,6 +39,11 @@ import {
 import { CliError, ValidationCliError } from './errors/errors.js';
 import { boundDiagnosticText } from './diagnostics/bounds.js';
 import type { DiagnosticStatus } from './diagnostics/types.js';
+import {
+  readManifestSnapshot,
+  type ManifestSnapshot,
+  type ManifestSnapshotFileSystem,
+} from './manifest-snapshot.js';
 
 /** Stable categories for project validation findings. */
 export type ProjectValidationCategory =
@@ -123,46 +127,55 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isFile(path: string): boolean {
-  try {
-    const stats = lstatSync(path);
-    return stats.isFile() && !stats.isSymbolicLink();
-  } catch {
-    return false;
-  }
+interface ProjectValidationContext {
+  readonly root: string;
+  readonly packageManifest: ManifestSnapshot;
+  readonly packageJson: unknown;
+  readonly packageJsonMalformed: boolean;
+  readonly cargoManifest: ManifestSnapshot;
 }
 
-function stablePackageError(error: unknown): string {
-  const message =
-    error instanceof ValidationCliError
-      ? error.userMessage
-      : 'package.json could not be read';
-  return message.endsWith('.') ? message.slice(0, -1) : message;
+function createValidationContext(
+  root: string,
+  fileSystem?: ManifestSnapshotFileSystem,
+): ProjectValidationContext {
+  const packageManifest = readManifestSnapshot(
+    join(root, 'package.json'),
+    fileSystem,
+  );
+  const cargoManifest = readManifestSnapshot(
+    join(root, 'Cargo.toml'),
+    fileSystem,
+  );
+  let packageJson: unknown;
+  let packageJsonMalformed = false;
+
+  if (packageManifest.status === 'readable') {
+    try {
+      packageJson = JSON.parse(packageManifest.content) as unknown;
+    } catch {
+      packageJsonMalformed = true;
+    }
+  }
+
+  return {
+    root,
+    packageManifest,
+    packageJson,
+    packageJsonMalformed,
+    cargoManifest,
+  };
 }
 
-function packageErrorRemediation(message: string): string {
-  if (message.includes('not valid UTF-8')) {
-    return 'save package.json as UTF-8, then retry';
-  }
-
-  if (message.includes('duplicate key')) {
-    return 'remove the duplicate key from package.json, then retry';
-  }
-
-  if (message.includes('not valid JSON')) {
-    return 'restore valid JSON syntax in package.json, then retry';
-  }
-
-  if (message.includes('JSON object')) {
-    return 'make package.json a single JSON object, then retry';
-  }
-
-  return 'fix the file permissions or restore a valid package.json, then retry';
-}
-
-function checkManifestPresent(root: string): ProjectValidationFinding {
-  const hasNode = isFile(join(root, 'package.json'));
-  const hasCargo = isFile(join(root, 'Cargo.toml'));
+function checkManifestPresent(
+  context: ProjectValidationContext,
+): ProjectValidationFinding {
+  const hasNode =
+    context.packageManifest.status !== 'missing' &&
+    context.packageManifest.status !== 'unknown';
+  const hasCargo =
+    context.cargoManifest.status !== 'missing' &&
+    context.cargoManifest.status !== 'unknown';
 
   if (hasNode || hasCargo) {
     const found = [
@@ -181,6 +194,21 @@ function checkManifestPresent(root: string): ProjectValidationFinding {
     );
   }
 
+  if (
+    context.packageManifest.status === 'unknown' ||
+    context.cargoManifest.status === 'unknown'
+  ) {
+    return finding(
+      PROJECT_VALIDATION_CHECK_IDS.manifestPresent,
+      'project',
+      true,
+      'fail',
+      'project manifest present',
+      'supported manifests could not be inspected safely',
+      'check directory permissions and retry',
+    );
+  }
+
   return finding(
     PROJECT_VALIDATION_CHECK_IDS.manifestPresent,
     'project',
@@ -192,10 +220,12 @@ function checkManifestPresent(root: string): ProjectValidationFinding {
   );
 }
 
-function checkPackageJsonParseable(root: string): ProjectValidationFinding {
-  const path = join(root, 'package.json');
+function checkPackageJsonParseable(
+  context: ProjectValidationContext,
+): ProjectValidationFinding {
+  const snapshot = context.packageManifest;
 
-  if (isPackageJsonMissing(path)) {
+  if (snapshot.status === 'missing') {
     return finding(
       PROJECT_VALIDATION_CHECK_IDS.packageJsonParseable,
       'package-manifest',
@@ -206,11 +236,48 @@ function checkPackageJsonParseable(root: string): ProjectValidationFinding {
     );
   }
 
-  let parsed: unknown;
-  try {
-    parsed = readPackageJsonManifest(path);
-  } catch (error) {
-    const message = stablePackageError(error);
+  if (snapshot.status === 'unknown') {
+    return finding(
+      PROJECT_VALIDATION_CHECK_IDS.packageJsonParseable,
+      'package-manifest',
+      true,
+      'fail',
+      'package.json parseable',
+      'package.json could not be inspected',
+      'check the file permissions or restore a valid package.json, then retry',
+    );
+  }
+
+  if (
+    snapshot.status === 'unreadable' ||
+    snapshot.status === 'not-regular' ||
+    snapshot.status === 'too-large'
+  ) {
+    return finding(
+      PROJECT_VALIDATION_CHECK_IDS.packageJsonParseable,
+      'package-manifest',
+      true,
+      'fail',
+      'package.json parseable',
+      'package.json could not be read',
+      'fix the file permissions or restore a valid package.json, then retry',
+    );
+  }
+
+  if (snapshot.status === 'invalid-utf8') {
+    return finding(
+      PROJECT_VALIDATION_CHECK_IDS.packageJsonParseable,
+      'package-manifest',
+      true,
+      'fail',
+      'package.json parseable',
+      'package.json is not valid UTF-8',
+      'save package.json as UTF-8, then retry',
+    );
+  }
+
+  const parsed = context.packageJson;
+  if (context.packageJsonMalformed) {
     return finding(
       PROJECT_VALIDATION_CHECK_IDS.packageJsonParseable,
       'package-manifest',
@@ -256,10 +323,12 @@ function checkPackageJsonParseable(root: string): ProjectValidationFinding {
   );
 }
 
-function checkPackageJsonScriptsTest(root: string): ProjectValidationFinding {
-  const path = join(root, 'package.json');
+function checkPackageJsonScriptsTest(
+  context: ProjectValidationContext,
+): ProjectValidationFinding {
+  const snapshot = context.packageManifest;
 
-  if (isPackageJsonMissing(path)) {
+  if (snapshot.status === 'missing') {
     return finding(
       PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsTest,
       'package-manifest',
@@ -270,11 +339,7 @@ function checkPackageJsonScriptsTest(root: string): ProjectValidationFinding {
     );
   }
 
-  let parsed: unknown;
-  try {
-    parsed = readPackageJsonManifest(path);
-  } catch {
-    // Defer to the required parseability check for the detailed failure.
+  if (snapshot.status !== 'readable' || context.packageJsonMalformed) {
     return finding(
       PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsTest,
       'package-manifest',
@@ -283,6 +348,20 @@ function checkPackageJsonScriptsTest(root: string): ProjectValidationFinding {
       'scripts.test present',
       'package.json could not be inspected for a test script; fix the file first',
     );
+  }
+
+  if (isRecord(context.packageJson) && isRecord(context.packageJson.scripts)) {
+    const script = context.packageJson.scripts.test;
+    if (typeof script === 'string' && script.trim().length > 0) {
+      return finding(
+        PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsTest,
+        'package-manifest',
+        false,
+        'pass',
+        'scripts.test present',
+        'package.json declares a non-empty test script',
+      );
+    }
   }
 
   if (isRecord(parsed) && isRecord(parsed.scripts)) {
@@ -310,10 +389,12 @@ function checkPackageJsonScriptsTest(root: string): ProjectValidationFinding {
   );
 }
 
-function checkCargoTomlParseable(root: string): ProjectValidationFinding {
-  const path = join(root, 'Cargo.toml');
+function checkCargoTomlParseable(
+  context: ProjectValidationContext,
+): ProjectValidationFinding {
+  const snapshot = context.cargoManifest;
 
-  if (!isFile(path)) {
+  if (snapshot.status === 'missing') {
     return finding(
       PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
       'cargo-manifest',
@@ -324,11 +405,35 @@ function checkCargoTomlParseable(root: string): ProjectValidationFinding {
     );
   }
 
-  let content: string;
-  try {
-    const bytes = readFileSync(path);
-    content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
+  if (snapshot.status === 'unknown') {
+    return finding(
+      PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
+      'cargo-manifest',
+      true,
+      'fail',
+      'Cargo.toml parseable',
+      'Cargo.toml could not be inspected',
+      'check the file permissions or restore a valid Cargo.toml, then retry',
+    );
+  }
+
+  if (
+    snapshot.status === 'unreadable' ||
+    snapshot.status === 'not-regular' ||
+    snapshot.status === 'too-large'
+  ) {
+    return finding(
+      PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
+      'cargo-manifest',
+      true,
+      'fail',
+      'Cargo.toml parseable',
+      'Cargo.toml could not be read',
+      'fix the file permissions or restore a valid Cargo.toml, then retry',
+    );
+  }
+
+  if (snapshot.status === 'invalid-utf8') {
     return finding(
       PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
       'cargo-manifest',
@@ -340,7 +445,7 @@ function checkCargoTomlParseable(root: string): ProjectValidationFinding {
     );
   }
 
-  if (!/\[(?:package|workspace)\]/.test(content)) {
+  if (!/\[(?:package|workspace)\]/.test(snapshot.content)) {
     return finding(
       PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
       'cargo-manifest',
@@ -406,7 +511,7 @@ function checkConfigurationWellFormed(root: string): ProjectValidationFinding {
 interface ProjectValidationCheck {
   readonly id: ProjectValidationCheckId;
   readonly category: ProjectValidationCategory;
-  readonly run: (root: string) => ProjectValidationFinding;
+  readonly run: (context: ProjectValidationContext) => ProjectValidationFinding;
 }
 
 const CHECKS: readonly ProjectValidationCheck[] = [
@@ -433,17 +538,19 @@ const CHECKS: readonly ProjectValidationCheck[] = [
   {
     id: PROJECT_VALIDATION_CHECK_IDS.configurationWellFormed,
     category: 'configuration',
-    run: checkConfigurationWellFormed,
+    run: ({ root }) => checkConfigurationWellFormed(root),
   },
 ];
 
 export function runProjectValidationChecks(
   root: string,
+  fileSystem?: ManifestSnapshotFileSystem,
 ): ProjectValidationReport {
   const resolvedRoot = resolve(root);
+  const context = createValidationContext(resolvedRoot, fileSystem);
   const results = CHECKS.map((check) => {
     try {
-      return check.run(resolvedRoot);
+      return check.run(context);
     } catch {
       return finding(
         check.id,

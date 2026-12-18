@@ -149,6 +149,9 @@ The supported invocation location is the generated project root or any nested di
 StellarForge invokes npm as an executable with an argument array; it does not execute the package script text through a constructed shell command.
 
 Child stdout/stderr are streamed with process labels.
+Package-derived labels are limited to 64 characters from the
+`[A-Za-z0-9@._/-]` allowlist; invalid or oversized package names use the
+`app` fallback label.
 
 ### Common failures
 
@@ -178,11 +181,16 @@ Supported project forms are:
 - Node.js project with a `package.json` `test` script (non-empty) → `npm run test`;
 - Cargo workspace/project with `Cargo.toml` → `cargo test`.
 
+When both manifests are present, StellarForge runs the Node.js workflow first
+and then the Cargo workflow. They run sequentially, not in parallel; a failure
+stops the sequence and the active child is cleaned up before the command fails.
+Package-derived labels are limited to 64 characters from the
+`[A-Za-z0-9@._/-]` allowlist; invalid or oversized names use the `app:test`
+fallback.
+
 A string-valued but empty or whitespace-only `scripts.test` is rejected with exit `2` before any subprocess is spawned, because npm treats an empty test script as a successful no-op and would report success without running any tests.
 
 The supported invocation location is the generated project root or any nested directory inside it. Root discovery uses the same bounded policy as `stellarforge dev`: at most eight parent directories, stopping at the filesystem root, a `.git` boundary, or the generated `.stellarforge.json` marker. Multiple discovered roots are rejected instead of guessed.
-
-When both are present, the Node.js project test workflow is selected first.
 
 StellarForge does not execute package script text directly. It delegates through npm or Cargo and preserves external-process failures. If npm or its supported launcher cannot be started, the failure is reported as a missing/permission-denied runtime prerequisite with the supported versions (`Node.js >=22.13.0 <25`, `npm >=10.9.0`) instead of being reported as a test-script failure. StellarForge never falls back to another package manager or installs tools automatically, and the message does not echo environment values.
 

@@ -50,9 +50,27 @@ export interface DevOrchestratorOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly spawnProcess?: DevProcessSpawner;
   readonly signalSource?: DevSignalSource;
+  /** Optional timeout in milliseconds; accepted values are 1 to 2^31 - 1. */
   readonly timeoutMs?: number;
+  /** Termination grace in milliseconds; accepted values are 1 to 2^31 - 1. */
   readonly terminationGraceMs?: number;
   readonly timeoutMessage?: string;
+}
+
+export const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+function validateTimerDelay(name: string, value: number | undefined): void {
+  if (
+    value !== undefined &&
+    (!Number.isFinite(value) ||
+      !Number.isInteger(value) ||
+      value < 1 ||
+      value > MAX_TIMER_DELAY_MS)
+  ) {
+    throw new ValidationCliError(
+      `${name} must be an integer between 1 and ${MAX_TIMER_DELAY_MS} milliseconds.`,
+    );
+  }
 }
 
 export function defaultSpawnProcess(
@@ -500,6 +518,9 @@ export async function superviseDevProcesses(
   specs: readonly DevProcessSpec[],
   options: DevOrchestratorOptions = {},
 ): Promise<void> {
+  validateTimerDelay('timeoutMs', options.timeoutMs);
+  validateTimerDelay('terminationGraceMs', options.terminationGraceMs ?? 5_000);
+
   if (specs.length === 0) {
     throw new ValidationCliError('No development processes are configured.');
   }

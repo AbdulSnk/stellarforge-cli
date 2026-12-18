@@ -6,16 +6,21 @@ import { createNpmInvocation } from '../src/process/npm.js';
 import { createTestCommand } from '../src/commands/test.js';
 import {
   MAX_PACKAGE_JSON_BYTES,
+  MAX_PACKAGE_PROCESS_LABEL_LENGTH,
   resolveDevProcessPlan,
   resolveProjectPath,
   resolveProjectRoot,
 } from '../src/dev/project.js';
-import { resolveTestProcessPlan } from '../src/testing/project.js';
+import {
+  resolveTestProcessPlan,
+  superviseTestProcesses,
+} from '../src/testing/project.js';
 import {
   createCapturedTerminalOutput,
   createTempDirectoryFixture,
   withTempDirectory,
 } from './helpers/index.js';
+import { MockChildProcess } from './helpers/mock-child-process.js';
 
 function canCreateSymlink(): boolean {
   const fixture = createTempDirectoryFixture();
@@ -102,6 +107,60 @@ describe('project test workflow resolution', () => {
         },
       ]);
     }));
+
+  it('includes both supported workflows in deterministic Node-then-Cargo order', () =>
+    withTempDirectory((root) => {
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'hybrid-app', scripts: { test: 'vitest run' } }),
+      );
+      writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+
+      expect(resolveTestProcessPlan(root).map((spec) => spec.label)).toEqual([
+        'hybrid-app:test',
+        'cargo:test',
+      ]);
+    }));
+
+  it.each([
+    'a'.repeat(MAX_PACKAGE_PROCESS_LABEL_LENGTH),
+    'name\ninjected',
+    'name\u202Ereversed',
+    'name\u001B[31mred',
+  ])('uses a bounded test fallback label for unsafe package name %j', (name) =>
+    withTempDirectory(async (root) => {
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name, scripts: { test: 'vitest run' } }),
+      );
+
+      const spec = resolveTestProcessPlan(root)[0];
+
+      expect(spec?.label).toBe('app:test');
+      expect(spec?.label.length).toBeLessThanOrEqual(
+        MAX_PACKAGE_PROCESS_LABEL_LENGTH,
+      );
+      expect(spec?.label).not.toMatch(/[\r\n\u202A-\u202E]/);
+
+      if (spec === undefined) {
+        throw new Error('Expected a test process plan.');
+      }
+
+      const child = new MockChildProcess();
+      const captured = createCapturedTerminalOutput();
+      const running = superviseTestProcesses([spec], {
+        output: captured.output,
+        spawnProcess: () => child,
+      });
+      child.stdout.write('status\n');
+      child.exitWith(0);
+      await running;
+
+      const lines = captured.stdoutText().split(/\r?\n/).filter(Boolean);
+      expect(lines).toEqual(['[app:test] status']);
+      expect(lines.every((line) => line.length <= 64)).toBe(true);
+    }),
+  );
 
   it.each(['', ' ', '  ', '\t', '\n', '\r\n', '   \n\t  ', '\u00A0'])(
     'rejects a present-but-blank test script: %j',
