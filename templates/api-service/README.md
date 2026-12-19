@@ -68,6 +68,7 @@ Supported values and defaults:
 
 - `API_HOST` – local interface to bind (default: `127.0.0.1`);
 - `API_PORT` – port number between 1 and 65535 (default: `3000`);
+- `API_CORS_ALLOWED_ORIGINS` ? optional comma-separated allowlist of explicit browser origins; closed by default when unset (the example file keeps this commented out).
 - `STELLAR_NETWORK` – network identifier such as `TESTNET`, `FUTURENET`, or `STANDALONE` (default: `TESTNET`);
 - `STELLAR_HORIZON_URL` – Horizon API endpoint (default: `https://horizon-testnet.stellar.org`);
 - `STELLAR_RPC_URL` – Soroban RPC endpoint (default: `https://soroban-testnet.stellar.org`).
