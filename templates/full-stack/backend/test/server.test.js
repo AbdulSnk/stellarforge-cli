@@ -12,6 +12,7 @@ import {
   createHealthUnavailablePayload,
   HEALTH_CONTRACT_VERSION,
   getBackendConfig,
+  getPublicBindWarning,
   MAX_REQUEST_BODY_BYTES,
   validateBackendConfig,
 } from '../src/server.js';
@@ -19,6 +20,7 @@ import {
 test('uses safe Testnet defaults without secrets', () => {
   const config = getBackendConfig({});
 
+  assert.equal(config.host, '127.0.0.1');
   assert.equal(config.network, 'TESTNET');
   assert.equal(config.horizonUrl, 'https://horizon-testnet.stellar.org');
   assert.equal(config.rpcUrl, 'https://soroban-testnet.stellar.org');
@@ -741,8 +743,8 @@ test('rejects conflicting network mode and endpoint values', () => {
 
 test('startup validation runs before any listener is opened', () => {
   const listened = [];
-  const listen = (server, port) => {
-    listened.push({ server, port });
+  const listen = (server, port, host) => {
+    listened.push({ server, port, host });
     return 'listener';
   };
 
@@ -759,4 +761,50 @@ test('startup validation runs before any listener is opened', () => {
     listened.map((entry) => entry.port),
     [3100],
   );
+  assert.deepEqual(
+    listened.map((entry) => entry.host),
+    ['127.0.0.1'],
+  );
+});
+
+test('validates BACKEND_HOST and defaults to loopback', () => {
+  assert.equal(getBackendConfig({}).host, '127.0.0.1');
+  assert.equal(getBackendConfig({ BACKEND_HOST: '0.0.0.0' }).host, '0.0.0.0');
+
+  assert.throws(
+    () => validateBackendConfig(getBackendConfig({ BACKEND_HOST: '   ' })),
+    (error) =>
+      error instanceof BackendConfigurationError &&
+      /BACKEND_HOST must not be empty/.test(error.message),
+  );
+});
+
+test('warns without echoing configured host when binding beyond loopback', () => {
+  for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]']) {
+    assert.equal(getPublicBindWarning({ host }), null);
+  }
+
+  const sentinelHost = 'public-bind-secret.example';
+  const warning = getPublicBindWarning({ host: sentinelHost });
+  assert.equal(typeof warning, 'string');
+  assert.match(warning, /unauthenticated starter endpoints/);
+  assert.match(warning, /CORS is not authentication or authorization/);
+  assert.match(warning, /authentication/);
+  assert.match(warning, /rate limiting/);
+  assert.match(warning, /TLS termination/);
+  assert.match(warning, /logging review/);
+  assert.doesNotMatch(warning, new RegExp(sentinelHost));
+
+  const warnings = [];
+  const listen = (server, port, host) => ({ port, host });
+  const started = startBackend(
+    { BACKEND_HOST: sentinelHost, BACKEND_PORT: '3100' },
+    listen,
+    { warn: (message) => warnings.push(message) },
+  );
+
+  assert.deepEqual(started.listener, { port: 3100, host: sentinelHost });
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0], warning);
+  assert.doesNotMatch(warnings[0], new RegExp(sentinelHost));
 });

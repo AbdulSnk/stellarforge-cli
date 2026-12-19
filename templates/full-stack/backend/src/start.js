@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import {
   createBackendServer,
   getBackendConfig,
+  getPublicBindWarning,
   validateBackendConfig,
 } from './server.js';
 
@@ -72,12 +73,18 @@ export function installGracefulShutdown(server, options = {}) {
 
 export function startBackend(
   env = globalThis.process.env,
-  listen = (server, port) => server.listen(port, '127.0.0.1'),
+  listen = (server, port, host) => server.listen(port, host),
   options = {},
 ) {
   const config = getBackendConfig(env);
   validateBackendConfig(config);
   const server = createBackendServer(env);
+  const shutdown = installGracefulShutdown(server, options.shutdown);
+  const warning = getPublicBindWarning(config);
+
+  if (warning) {
+    (options.warn ?? globalThis.console.warn)(warning);
+  }
 
   // Listen failures (EADDRINUSE, invalid bind address, ...) are emitted as
   // asynchronously as an `error` event, after this function returns. Handle
@@ -102,7 +109,7 @@ export function startBackend(
     process.exitCode = 1;
   });
 
-  const listener = listen(server, config.port);
+  const listener = listen(server, config.port, config.host);
 
   return { config, listener, server, shutdown };
 }

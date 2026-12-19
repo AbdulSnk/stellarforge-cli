@@ -21,6 +21,7 @@ import {
   resolveCorrelationId,
 } from '../src/server.js';
 import {
+  getPublicBindWarning,
   registerGracefulShutdown,
   SHUTDOWN_GRACE_MS,
 } from '../src/start.js';
@@ -240,7 +241,7 @@ test('health route rejects invalid paths', async () => {
 });
 
 test('health route response structure remains stable', async () => {
-  const server = createApiServer({ STELLAR_NETWORK: 'MAINNET' });
+  const server = createApiServer({ STELLAR_NETWORK: 'TESTNET' });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
 
@@ -504,6 +505,100 @@ test('CORS allowlist configuration is restrictive by default and validates origi
     () => getConfig({ API_CORS_ALLOWED_ORIGINS: 'https://user@example.com' }),
     /without credentials, path/,
   );
+});
+
+test('CORS origin transport matrix is enforced for remote and loopback origins', async () => {
+  for (const origin of [
+    'http://app.example.com',
+    'http://localhost.example.com',
+    'http://127.0.0.1.example.com',
+  ]) {
+    assert.throws(
+      () => getConfig({ API_CORS_ALLOWED_ORIGINS: origin }),
+      /must use HTTPS unless it targets a loopback host/,
+    );
+  }
+
+  const allowedOrigins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://[::1]:5173',
+    'https://app.example.com',
+  ];
+  const server = createApiServer({
+    API_CORS_ALLOWED_ORIGINS: allowedOrigins.join(','),
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+
+    for (const origin of allowedOrigins) {
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { headers: { origin } },
+      );
+      assert.equal(response.status, 200, `${origin} should be allowed`);
+      assert.equal(
+        response.headers.get('access-control-allow-origin'),
+        origin,
+      );
+      await response.json();
+    }
+
+    const rejected = await globalThis.fetch(
+      `http://127.0.0.1:${port}/health`,
+      { headers: { origin: 'http://remote.example.com' } },
+    );
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.headers.get('access-control-allow-origin'), null);
+    await rejected.json();
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('LOCAL network descriptor exposes loopback Quickstart endpoints', async () => {
+  const server = createApiServer({ STELLAR_NETWORK: 'LOCAL' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+    const response = await globalThis.fetch(
+      `http://127.0.0.1:${port}/stellar/network`,
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      network: 'LOCAL',
+      horizonUrl: 'http://127.0.0.1:8000',
+      rpcUrl: 'http://127.0.0.1:8000/rpc',
+    });
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('public bind warnings require loopback-only defaults and do not echo host values', () => {
+  for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]']) {
+    assert.equal(getPublicBindWarning({ host }), null);
+  }
+
+  const sentinelHost = 'public-bind-secret.example';
+  const warning = getPublicBindWarning({ host: sentinelHost });
+  assert.equal(typeof warning, 'string');
+  assert.match(warning, /unauthenticated starter endpoints/);
+  assert.match(warning, /CORS is not authentication or authorization/);
+  assert.match(warning, /authentication/);
+  assert.match(warning, /rate limiting/);
+  assert.match(warning, /TLS termination/);
+  assert.match(warning, /logging review/);
+  assert.doesNotMatch(warning, new RegExp(sentinelHost));
 });
 
 test('responses carry a bounded correlation id and reuse only valid incoming ids', async () => {

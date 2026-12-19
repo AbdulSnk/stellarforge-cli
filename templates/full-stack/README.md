@@ -41,7 +41,7 @@ The starter has no build step and no runtime dependencies; `frontend/src/app.js`
 npm run start:backend
 ```
 
-The backend exposes `GET /health` and static frontend assets on `127.0.0.1:3000` by default. Open `http://127.0.0.1:3000/index.html` for the generated starter UI, or import `frontend/src/app.js` from your own page. Set `BACKEND_PORT` to override the port. The frontend has no server and no port variable at all.
+The backend exposes `GET /health` and static frontend assets on `127.0.0.1:3000` by default. Open `http://127.0.0.1:3000/index.html` for the generated starter UI, or import `frontend/src/app.js` from your own page. Set `BACKEND_PORT` to override the port and `BACKEND_HOST` to override the bind interface. The frontend has no server and no port variable at all.
 
 ### Local health endpoint contract
 
@@ -77,7 +77,7 @@ If the configured port is already in use, startup fails with a raw Node error su
 Error: listen EADDRINUSE: address already in use 127.0.0.1:3000
 ```
 
-That message is printed by the operating system, not by the backend. The port shown in the error matches `BACKEND_PORT` (or the `3000` default when it is not set), and the bind address is always `127.0.0.1`.
+That message is printed by the operating system, not by the backend. The port shown in the error matches `BACKEND_PORT` (or the `3000` default when it is not set), and the bind address matches `BACKEND_HOST` (or the `127.0.0.1` default).
 
 Resolve it safely by either changing the port or stopping only a process you recognize as your own:
 
@@ -122,11 +122,18 @@ Copy `.env.example` into your preferred local environment-management flow. The e
 
 Backend startup validates configuration before opening a socket:
 
+- `BACKEND_HOST` must be non-empty (default `127.0.0.1`);
 - `BACKEND_PORT` is an integer from `1` to `65535` (default `3000`);
 - `STELLAR_NETWORK` must be `TESTNET` (the default);
 - `STELLAR_HORIZON_URL` and `STELLAR_RPC_URL` must be absolute `http`/`https` URLs without embedded credentials (defaults are the public Testnet endpoints) and must not point to a non-Testnet network.
 
 Missing values use the documented Testnet defaults. Missing, malformed, or conflicting values fail with field-specific guidance before any bind, so an invalid configuration never partially starts the server. Error messages do not echo environment values or credentials.
+
+### Public bind exposure policy
+
+Loopback binding (`127.0.0.1`) is the default and is intended for local development. Setting `BACKEND_HOST` to a non-loopback interface remains configurable as an explicit opt-in, but startup emits a strong warning that does not echo the configured host value.
+
+The starter routes (`GET /health` and `POST /api/echo`) are unauthenticated, and no CORS policy is configured on the Full Stack backend. Binding beyond loopback can expose them to other machines, and CORS is a browser access policy, **not** authentication or authorization. Before any public deployment, add authentication, rate limiting, TLS termination, and a logging review.
 
 Never commit wallet seeds, secret keys, signing credentials, production tokens, or private infrastructure credentials.
 

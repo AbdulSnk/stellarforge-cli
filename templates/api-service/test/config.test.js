@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getConfig } from '../src/config.js';
+import { getConfig, isLoopbackHost } from '../src/config.js';
 import {
   createStellarBoundary,
   getStellarNetworkDescriptor,
@@ -18,19 +18,58 @@ test('default configuration uses accurate public Stellar Testnet endpoints', () 
 
 test('accepts valid custom remote HTTPS Stellar endpoints and normalizes trailing slashes', () => {
   const config = getConfig({
-    STELLAR_NETWORK: 'FUTURENET',
-    STELLAR_HORIZON_URL: 'https://horizon-futurenet.stellar.org/',
-    STELLAR_RPC_URL: 'https://rpc-futurenet.stellar.org/soroban/rpc/',
+    STELLAR_NETWORK: 'TESTNET',
+    STELLAR_HORIZON_URL: 'https://horizon-testnet.example.com/',
+    STELLAR_RPC_URL: 'https://rpc-testnet.example.com/soroban/rpc/',
   });
 
-  assert.equal(config.network, 'FUTURENET');
-  assert.equal(config.horizonUrl, 'https://horizon-futurenet.stellar.org');
-  assert.equal(config.rpcUrl, 'https://rpc-futurenet.stellar.org/soroban/rpc');
+  assert.equal(config.network, 'TESTNET');
+  assert.equal(config.horizonUrl, 'https://horizon-testnet.example.com');
+  assert.equal(config.rpcUrl, 'https://rpc-testnet.example.com/soroban/rpc');
 });
 
-test('accepts plain HTTP endpoints for localhost and 127.0.0.1 development', () => {
+test('selects documented network defaults for supported identifiers', () => {
+  const testnet = getConfig({ STELLAR_NETWORK: 'testnet' });
+  assert.equal(testnet.network, 'TESTNET');
+  assert.equal(testnet.horizonUrl, 'https://horizon-testnet.stellar.org');
+  assert.equal(testnet.rpcUrl, 'https://soroban-testnet.stellar.org');
+
+  const local = getConfig({ STELLAR_NETWORK: 'local' });
+  assert.equal(local.network, 'LOCAL');
+  assert.equal(local.horizonUrl, 'http://127.0.0.1:8000');
+  assert.equal(local.rpcUrl, 'http://127.0.0.1:8000/rpc');
+});
+
+test('rejects unsupported network identifiers and mismatched endpoints', () => {
+  for (const network of ['MAINNET', 'FUTURENET', 'STANDALONE', 'custom']) {
+    assert.throws(
+      () => getConfig({ STELLAR_NETWORK: network }),
+      /STELLAR_NETWORK must be one of: TESTNET, LOCAL\./,
+    );
+  }
+
+  assert.throws(
+    () =>
+      getConfig({
+        STELLAR_NETWORK: 'TESTNET',
+        STELLAR_HORIZON_URL: 'https://horizon-mainnet.stellar.org',
+      }),
+    /STELLAR_HORIZON_URL points to a non-Testnet Stellar endpoint/,
+  );
+
+  assert.throws(
+    () =>
+      getConfig({
+        STELLAR_NETWORK: 'LOCAL',
+        STELLAR_RPC_URL: 'https://rpc.example.com/rpc',
+      }),
+    /STELLAR_RPC_URL must target a loopback host when STELLAR_NETWORK=LOCAL\./,
+  );
+});
+
+test('accepts plain HTTP endpoints for loopback development only', () => {
   const localhostConfig = getConfig({
-    STELLAR_NETWORK: 'STANDALONE',
+    STELLAR_NETWORK: 'LOCAL',
     STELLAR_HORIZON_URL: 'http://localhost:8000',
     STELLAR_RPC_URL: 'http://localhost:8000/rpc',
   });
@@ -39,13 +78,22 @@ test('accepts plain HTTP endpoints for localhost and 127.0.0.1 development', () 
   assert.equal(localhostConfig.rpcUrl, 'http://localhost:8000/rpc');
 
   const loopbackConfig = getConfig({
-    STELLAR_NETWORK: 'STANDALONE',
+    STELLAR_NETWORK: 'LOCAL',
     STELLAR_HORIZON_URL: 'http://127.0.0.1:8000',
     STELLAR_RPC_URL: 'http://127.0.0.1:8000/rpc',
   });
 
   assert.equal(loopbackConfig.horizonUrl, 'http://127.0.0.1:8000');
   assert.equal(loopbackConfig.rpcUrl, 'http://127.0.0.1:8000/rpc');
+
+  const ipv6LoopbackConfig = getConfig({
+    STELLAR_NETWORK: 'LOCAL',
+    STELLAR_HORIZON_URL: 'http://[::1]:8000',
+    STELLAR_RPC_URL: 'http://[::1]:8000/rpc',
+  });
+
+  assert.equal(ipv6LoopbackConfig.horizonUrl, 'http://[::1]:8000');
+  assert.equal(ipv6LoopbackConfig.rpcUrl, 'http://[::1]:8000/rpc');
 });
 
 test('rejects malformed URL strings with clear field-specific errors', () => {
@@ -182,6 +230,68 @@ test('rejects empty network or host strings', () => {
     () => getConfig({ API_HOST: '   ' }),
     /API_HOST must not be empty\./,
   );
+});
+
+test('CORS origin transport requires HTTPS for remote hosts and allows loopback HTTP', () => {
+  assert.deepEqual(
+    getConfig({
+      API_CORS_ALLOWED_ORIGINS:
+        'http://localhost:5173,http://127.0.0.1:5173,http://[::1]:5173,https://app.example.com',
+    }).corsAllowedOrigins,
+    [
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+      'http://[::1]:5173',
+      'https://app.example.com',
+    ],
+  );
+
+  for (const origin of [
+    'http://app.example.com',
+    'http://localhost.example.com',
+    'http://127.0.0.1.example.com',
+    'http://127.0.0.1.nip.io',
+    'http://localhost.attacker.test',
+  ]) {
+    assert.throws(
+      () => getConfig({ API_CORS_ALLOWED_ORIGINS: origin }),
+      /must use HTTPS unless it targets a loopback host/,
+    );
+  }
+
+  assert.throws(
+    () =>
+      getConfig({
+        API_CORS_ALLOWED_ORIGINS: 'https://*.example.com',
+      }),
+    /wildcards/,
+  );
+  assert.throws(
+    () =>
+      getConfig({
+        API_CORS_ALLOWED_ORIGINS: 'https://user@example.com',
+      }),
+    /without credentials, path/,
+  );
+});
+
+test('loopback host detection accepts only explicit loopback names', () => {
+  for (const host of ['localhost', 'LOCALHOST', '127.0.0.1', '::1', '[::1]']) {
+    assert.equal(isLoopbackHost(host), true, `${host} should be loopback`);
+  }
+
+  for (const host of [
+    '0.0.0.0',
+    '::',
+    '192.168.1.10',
+    'localhost.example.com',
+    '127.0.0.1.example.com',
+    '[::1].example.com',
+    '',
+    undefined,
+  ]) {
+    assert.equal(isLoopbackHost(host), false, `${host} should not be loopback`);
+  }
 });
 
 test('Stellar boundary contains only public descriptors with no signing secrets', () => {

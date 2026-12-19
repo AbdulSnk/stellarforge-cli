@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
-import { getConfig } from './config.js';
+import { getConfig, isLoopbackHost } from './config.js';
 import { createApiServer } from './server.js';
 
 export const SHUTDOWN_GRACE_MS = 10_000;
@@ -78,9 +78,26 @@ export function registerGracefulShutdown(server, options = {}) {
   return shutdown;
 }
 
+export function getPublicBindWarning(config) {
+  if (isLoopbackHost(config?.host)) {
+    return null;
+  }
+
+  return (
+    'Warning: binding the API Service beyond loopback exposes unauthenticated starter endpoints. ' +
+    'CORS is not authentication or authorization and does not protect direct API clients. ' +
+    'Before public deployment, add authentication, rate limiting, TLS termination, and logging review.'
+  );
+}
+
 export function startServer(options = {}) {
   const config = options.config ?? getConfig();
   const server = options.server ?? createApiServer();
+  const warning = getPublicBindWarning(config);
+
+  if (warning) {
+    (options.warn ?? globalThis.console.warn)(warning);
+  }
 
   // Listen failures (EADDRINUSE, invalid bind address, ...) are emitted as
   // asynchronously as an `error` event, after this function returns. Handle
