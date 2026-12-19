@@ -33,6 +33,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadProjectConfig } from './config/project.js';
 import {
+  findSupportedDevelopmentScript,
   isPackageJsonMissing,
   readPackageJsonManifest,
 } from './dev/project.js';
@@ -54,6 +55,7 @@ export const PROJECT_VALIDATION_CHECK_IDS = {
   manifestPresent: 'project.manifest-present',
   packageJsonParseable: 'project.package-json.parseable',
   packageJsonScriptsTest: 'project.package-json.scripts-test',
+  packageJsonScriptsDev: 'project.package-json.scripts-dev',
   cargoTomlParseable: 'project.cargo-toml.parseable',
   configurationWellFormed: 'project.configuration.well-formed',
 } as const;
@@ -389,6 +391,60 @@ function checkPackageJsonScriptsTest(
   );
 }
 
+
+function checkPackageJsonScriptsDev(
+  context: ProjectValidationContext,
+): ProjectValidationFinding {
+  const snapshot = context.packageManifest;
+
+  if (snapshot.status === 'missing') {
+    return finding(
+      PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsDev,
+      'package-manifest',
+      false,
+      'pass',
+      'supported dev script present',
+      'package.json not present; check not applicable',
+    );
+  }
+
+  if (snapshot.status !== 'readable' || context.packageJsonMalformed) {
+    return finding(
+      PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsDev,
+      'package-manifest',
+      false,
+      'warn',
+      'supported dev script present',
+      'package.json could not be inspected for a development script; fix the file first',
+    );
+  }
+
+  if (isRecord(context.packageJson) && isRecord(context.packageJson.scripts)) {
+    const selected = findSupportedDevelopmentScript(
+      context.packageJson.scripts as Record<string, unknown>,
+    );
+    if (selected !== undefined) {
+      return finding(
+        PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsDev,
+        'package-manifest',
+        false,
+        'pass',
+        'supported dev script present',
+        `package.json declares a supported development script: ${selected}`,
+      );
+    }
+  }
+
+  return finding(
+    PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsDev,
+    'package-manifest',
+    false,
+    'warn',
+    'supported dev script present',
+    'package.json does not declare a supported development script',
+    'add a non-empty "scripts"."dev", "scripts"."start", or "scripts"."start:backend" command to package.json so `stellarforge dev` can run',
+  );
+}
 function checkCargoTomlParseable(
   context: ProjectValidationContext,
 ): ProjectValidationFinding {
@@ -400,7 +456,7 @@ function checkCargoTomlParseable(
       'cargo-manifest',
       true,
       'pass',
-      'Cargo.toml parseable',
+      'Cargo.toml manifest valid',
       'Cargo.toml not present; check not applicable',
     );
   }
@@ -411,7 +467,7 @@ function checkCargoTomlParseable(
       'cargo-manifest',
       true,
       'fail',
-      'Cargo.toml parseable',
+      'Cargo.toml manifest valid',
       'Cargo.toml could not be inspected',
       'check the file permissions or restore a valid Cargo.toml, then retry',
     );
@@ -427,7 +483,7 @@ function checkCargoTomlParseable(
       'cargo-manifest',
       true,
       'fail',
-      'Cargo.toml parseable',
+      'Cargo.toml manifest valid',
       'Cargo.toml could not be read',
       'fix the file permissions or restore a valid Cargo.toml, then retry',
     );
@@ -439,22 +495,67 @@ function checkCargoTomlParseable(
       'cargo-manifest',
       true,
       'fail',
-      'Cargo.toml parseable',
+      'Cargo.toml manifest valid',
       'Cargo.toml is not valid UTF-8',
       'save Cargo.toml as UTF-8, then retry',
     );
   }
 
-  if (!/\[(?:package|workspace)\]/.test(snapshot.content)) {
+  // Offline, deterministic structural check (no TOML parser dependency):
+  // require a real [package] or [workspace] table header on its own line.
+  // This avoids false positives from markers inside comments/strings.
+  const hasSectionHeader = /^\s*\[(?:package|workspace)\]\s*(?:#.*)?$/m.test(
+    snapshot.content,
+  );
+  if (!hasSectionHeader) {
     return finding(
       PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
       'cargo-manifest',
       true,
       'fail',
-      'Cargo.toml parseable',
-      'Cargo.toml does not declare a [package] or [workspace] section',
+      'Cargo.toml manifest valid',
+      'Cargo.toml does not declare a [package] or [workspace] section header',
       'declare a [package] or [workspace] section in Cargo.toml, then retry',
     );
+  }
+
+  // Reject obvious malformed TOML lines outside comments/strings to avoid
+  // accepting broken manifests based only on a marker.
+  const lines = snapshot.content.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.length === 0 || line.startsWith('#')) continue;
+    if (line.startsWith('[')) {
+      // table header: [name] or [a.b] or [[array]]
+      if (!/^\[\[?[A-Za-z0-9_.\"'-]+\]\]?(?:\s*#.*)?$/.test(line)) {
+        return finding(
+          PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
+          'cargo-manifest',
+          true,
+          'fail',
+          'Cargo.toml manifest valid',
+          'Cargo.toml contains a malformed table header',
+          'fix the malformed TOML section header in Cargo.toml, then retry',
+        );
+      }
+      continue;
+    }
+    // key/value or dotted key assignment (minimal structural validation)
+    if (!/^[A-Za-z0-9_.\"'-]+\s*=/.test(line) && !/^[A-Za-z0-9_.\"'-]+\s*=/.test(line)) {
+      // allow multiline continuation lines that are part of strings/arrays/tables by being permissive
+      // but reject lines that clearly are not assignments, headers, or comments.
+      if (/^[A-Za-z0-9_.\"'-]+\s*$/.test(line)) {
+        return finding(
+          PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
+          'cargo-manifest',
+          true,
+          'fail',
+          'Cargo.toml manifest valid',
+          'Cargo.toml contains a malformed entry',
+          'fix the malformed TOML syntax in Cargo.toml, then retry',
+        );
+      }
+    }
   }
 
   return finding(
@@ -462,8 +563,8 @@ function checkCargoTomlParseable(
     'cargo-manifest',
     true,
     'pass',
-    'Cargo.toml parseable',
-    'Cargo.toml is valid UTF-8 declaring a [package] or [workspace]',
+    'Cargo.toml manifest valid',
+    'Cargo.toml declares a [package] or [workspace] section header',
   );
 }
 
@@ -529,6 +630,11 @@ const CHECKS: readonly ProjectValidationCheck[] = [
     id: PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsTest,
     category: 'package-manifest',
     run: checkPackageJsonScriptsTest,
+  },
+  {
+    id: PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsDev,
+    category: 'package-manifest',
+    run: checkPackageJsonScriptsDev,
   },
   {
     id: PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
