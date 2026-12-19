@@ -8,6 +8,7 @@ export const BACKEND_STATUS = Object.freeze({
 
 export const STATUS_ELEMENT_ID = 'backend-status';
 export const RETRY_BUTTON_ID = 'retry-backend';
+export const DEFAULT_HEALTHCHECK_TIMEOUT_MS = 5000;
 
 const STATUS_MESSAGES = Object.freeze({
   [BACKEND_STATUS.LOADING]: 'Status: checking backend...',
@@ -45,6 +46,7 @@ export function createBackendStatusClient({
   fetchImpl = globalThis.fetch,
   healthPath = '/health',
   onStatusChange = () => {},
+  timeoutMs = DEFAULT_HEALTHCHECK_TIMEOUT_MS,
 } = {}) {
   let state = BACKEND_STATUS.LOADING;
   let attempt = 0;
@@ -64,38 +66,71 @@ export function createBackendStatusClient({
     attempt += 1;
     state = BACKEND_STATUS.LOADING;
     notify();
+    const currentAttempt = attempt;
 
     inFlightPromise = (async () => {
+      let timeoutId;
+      const controller =
+        typeof AbortController === 'function' ? new AbortController() : null;
       try {
         if (typeof fetchImpl !== 'function') {
           throw new Error('fetch is unavailable');
         }
 
-        const response = await fetchImpl(healthPath, {
-          headers: { accept: 'application/json' },
+        const timeoutPromise = new Promise((_, reject) => {
+          timeoutId = globalThis.setTimeout(() => {
+            try {
+              controller?.abort();
+            } catch {
+              // Ignore abort errors; timeout still wins.
+            }
+            reject(new Error('health check timed out'));
+          }, timeoutMs);
         });
-        if (!response.ok) {
-          throw new Error('backend returned an error');
+
+        const fetchPromise = (async () => {
+          const response = await fetchImpl(healthPath, {
+            headers: { accept: 'application/json' },
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+          if (!response.ok) {
+            throw new Error('backend returned an error');
+          }
+
+          const payload = await response.json();
+          const isSupportedHealthPayload =
+            payload !== null &&
+            typeof payload === 'object' &&
+            !Array.isArray(payload) &&
+            payload.status === 'ok' &&
+            payload.version === HEALTH_CONTRACT_VERSION;
+
+          if (!isSupportedHealthPayload) {
+            throw new Error('backend returned an unsupported health response');
+          }
+
+          return BACKEND_STATUS.HEALTHY;
+        })();
+
+        const nextState = await Promise.race([fetchPromise, timeoutPromise]);
+        if (currentAttempt === attempt) {
+          state = nextState;
         }
-
-        const payload = await response.json();
-        const isSupportedHealthPayload =
-          payload !== null &&
-          typeof payload === 'object' &&
-          !Array.isArray(payload) &&
-          payload.status === 'ok' &&
-          payload.version === HEALTH_CONTRACT_VERSION;
-
-        if (!isSupportedHealthPayload) {
-          throw new Error('backend returned an unsupported health response');
-        }
-
-        state = BACKEND_STATUS.HEALTHY;
       } catch {
-        state = BACKEND_STATUS.UNAVAILABLE;
+        if (currentAttempt === attempt) {
+          state = BACKEND_STATUS.UNAVAILABLE;
+        }
       } finally {
-        inFlightPromise = null;
-        notify();
+        globalThis.clearTimeout(timeoutId);
+        try {
+          controller?.abort();
+        } catch {
+          // Ignore abort errors during cleanup.
+        }
+        if (currentAttempt === attempt) {
+          inFlightPromise = null;
+          notify();
+        }
       }
 
       return getState();

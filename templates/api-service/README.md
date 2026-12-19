@@ -99,6 +99,18 @@ The tests use an ephemeral local port and do not call Stellar network services.
 
 The starter intentionally does not fabricate account, payment, contract, or transaction behavior. Consult the official Stellar documentation for the current SDK and RPC APIs before adding those capabilities.
 
+## CORS policy
+
+Cross-origin requests are **closed by default**. The service only reflects an `Origin` when it is explicitly listed in `API_CORS_ALLOWED_ORIGINS`; unlisted origins are rejected, and no CORS headers are added for same-origin/non-browser requests.
+
+- `API_CORS_ALLOWED_ORIGINS` format: comma-separated absolute origins (scheme + host + optional port), for example `https://app.example.com,https://admin.example.com`. Wildcards (`*`), credentialed origins, and non-origin values are not accepted.
+- Preflight (`OPTIONS`) advertises only the methods and headers this starter actually uses:
+  - `Access-Control-Allow-Methods`: `GET, OPTIONS`
+  - `Access-Control-Allow-Headers`: `content-type, x-correlation-id, x-request-id`
+  - `Access-Control-Max-Age`: `600`
+- `POST /api/echo` exists as a same-origin JSON route, but it is **not** cross-origin accessible under the current preflight policy because `POST` is not advertised in `Access-Control-Allow-Methods`. This is intentional for the starter's minimal browser surface; changing it requires an explicit, reviewed runtime behavior change.
+- CORS is a browser access policy, **not** authentication or authorization. Do not treat an allowed origin as proof of identity, and enforce authz/validation server-side for sensitive operations.
+
 ## Security headers and production review
 
 The service includes conservative baseline HTTP response security headers suitable for JSON APIs:
