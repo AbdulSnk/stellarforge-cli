@@ -36,21 +36,6 @@ export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 // cannot disable the intended memory boundary.
 export const MAX_CONFIGURABLE_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
 
-function resolveMaxBodyBytes(options) {
-  const requested = options.maxBodyBytes;
-  if (
-    typeof requested === 'number' &&
-    Number.isFinite(requested) &&
-    Number.isInteger(requested) &&
-    requested > 0
-  ) {
-    return Math.min(requested, MAX_CONFIGURABLE_REQUEST_BODY_BYTES);
-  }
-  // Zero, negative, fractional, non-finite, and non-number values fall back
-  // to the documented default.
-  return MAX_REQUEST_BODY_BYTES;
-}
-
 export const CORRELATION_ID_HEADER = 'x-correlation-id';
 export const REQUEST_ID_HEADER = 'x-request-id';
 
@@ -89,17 +74,6 @@ export function isJsonContentType(value) {
   }
 
   return value.split(';', 1)[0].trim().toLowerCase() === 'application/json';
-}
-
-function hasRequestBody(request) {
-  const contentLengthHeader = request.headers?.['content-length'];
-
-  if (contentLengthHeader !== undefined) {
-    const contentLength = Number(contentLengthHeader);
-    return Number.isFinite(contentLength) && contentLength > 0;
-  }
-
-  return request.headers?.['transfer-encoding'] !== undefined;
 }
 
 // Reject a limit that is not a finite positive integer before any request data
@@ -301,7 +275,6 @@ export function createRequestHandler(
       ? options.initialize
       : () => Promise.resolve();
   const logger = options.logger ?? globalThis.console;
-  const maxBodyBytes = resolveMaxBodyBytes(options);
 
   const state = { status: 'initializing' }; // 'initializing' | 'ready' | 'unavailable'
   let config;

@@ -32,11 +32,8 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadProjectConfig } from './config/project.js';
-import {
-  findSupportedDevelopmentScript,
-  isPackageJsonMissing,
-  readPackageJsonManifest,
-} from './dev/project.js';
+import { findSupportedDevelopmentScript } from './dev/project.js';
+import { assertNoDuplicatePackageJsonKeys } from './dev/package-json-duplicate-keys.js';
 import { CliError, ValidationCliError } from './errors/errors.js';
 import { boundDiagnosticText } from './diagnostics/bounds.js';
 import type { DiagnosticStatus } from './diagnostics/types.js';
@@ -134,6 +131,7 @@ interface ProjectValidationContext {
   readonly packageManifest: ManifestSnapshot;
   readonly packageJson: unknown;
   readonly packageJsonMalformed: boolean;
+  readonly packageJsonErrorMessage: string | undefined;
   readonly cargoManifest: ManifestSnapshot;
 }
 
@@ -151,12 +149,18 @@ function createValidationContext(
   );
   let packageJson: unknown;
   let packageJsonMalformed = false;
+  let packageJsonErrorMessage: string | undefined;
 
   if (packageManifest.status === 'readable') {
     try {
+      assertNoDuplicatePackageJsonKeys(packageManifest.content);
       packageJson = JSON.parse(packageManifest.content) as unknown;
-    } catch {
+    } catch (error) {
       packageJsonMalformed = true;
+      packageJsonErrorMessage =
+        error instanceof ValidationCliError
+          ? error.userMessage
+          : 'package.json is not valid JSON';
     }
   }
 
@@ -165,6 +169,7 @@ function createValidationContext(
     packageManifest,
     packageJson,
     packageJsonMalformed,
+    packageJsonErrorMessage,
     cargoManifest,
   };
 }
@@ -286,8 +291,10 @@ function checkPackageJsonParseable(
       true,
       'fail',
       'package.json parseable',
-      message,
-      packageErrorRemediation(message),
+      context.packageJsonErrorMessage ?? 'package.json is not valid JSON',
+      context.packageJsonErrorMessage?.includes('duplicate key')
+        ? 'remove duplicate keys from package.json, then retry'
+        : 'fix the JSON syntax in package.json, then retry',
     );
   }
 
@@ -366,20 +373,6 @@ function checkPackageJsonScriptsTest(
     }
   }
 
-  if (isRecord(parsed) && isRecord(parsed.scripts)) {
-    const script = parsed.scripts.test;
-    if (typeof script === 'string' && script.trim().length > 0) {
-      return finding(
-        PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsTest,
-        'package-manifest',
-        false,
-        'pass',
-        'scripts.test present',
-        'package.json declares a non-empty test script',
-      );
-    }
-  }
-
   return finding(
     PROJECT_VALIDATION_CHECK_IDS.packageJsonScriptsTest,
     'package-manifest',
@@ -390,7 +383,6 @@ function checkPackageJsonScriptsTest(
     'add a "scripts"."test" command to package.json so `stellarforge test` can run',
   );
 }
-
 
 function checkPackageJsonScriptsDev(
   context: ProjectValidationContext,
@@ -527,7 +519,7 @@ function checkCargoTomlParseable(
     if (line.length === 0 || line.startsWith('#')) continue;
     if (line.startsWith('[')) {
       // table header: [name] or [a.b] or [[array]]
-      if (!/^\[\[?[A-Za-z0-9_.\"'-]+\]\]?(?:\s*#.*)?$/.test(line)) {
+      if (!/^\[\[?[A-Za-z0-9_."'-]+\]\]?(?:\s*#.*)?$/.test(line)) {
         return finding(
           PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
           'cargo-manifest',
@@ -541,10 +533,13 @@ function checkCargoTomlParseable(
       continue;
     }
     // key/value or dotted key assignment (minimal structural validation)
-    if (!/^[A-Za-z0-9_.\"'-]+\s*=/.test(line) && !/^[A-Za-z0-9_.\"'-]+\s*=/.test(line)) {
+    if (
+      !/^[A-Za-z0-9_."'-]+\s*=/.test(line) &&
+      !/^[A-Za-z0-9_."'-]+\s*=/.test(line)
+    ) {
       // allow multiline continuation lines that are part of strings/arrays/tables by being permissive
       // but reject lines that clearly are not assignments, headers, or comments.
-      if (/^[A-Za-z0-9_.\"'-]+\s*$/.test(line)) {
+      if (/^[A-Za-z0-9_."'-]+\s*$/.test(line)) {
         return finding(
           PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
           'cargo-manifest',

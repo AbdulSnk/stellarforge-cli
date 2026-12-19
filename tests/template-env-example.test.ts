@@ -50,6 +50,8 @@ const CONTRACTS: readonly TemplateEnvContract[] = [
       'STELLAR_NETWORK',
       'STELLAR_HORIZON_URL',
       'STELLAR_RPC_URL',
+      'STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS',
+      'BACKEND_HOST',
       'BACKEND_PORT',
     ],
     reservedVariables: [],
@@ -78,6 +80,7 @@ const PLACEHOLDER_VALUE_PATTERNS: readonly RegExp[] = [
   /^https:\/\/soroban-testnet\.stellar\.org$/,
   /^(?:TESTNET|LOCAL|FUTURENET|MAINNET|STANDALONE)$/,
   /^127\.0\.0\.1$/,
+  /^(?:true|false)$/,
   /^\d{1,5}$/,
   /^Test SDF Network ; September 2015$/,
 ];

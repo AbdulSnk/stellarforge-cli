@@ -9,7 +9,7 @@ import {
   writeFileSync,
   type Stats,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ValidationCliError } from '../src/errors/errors.js';
 import { createValidateCommand } from '../src/commands/validate.js';
@@ -140,8 +140,10 @@ describe('project input validation', () => {
     const projectName = 'x';
     const parentLength =
       MAX_PROJECT_DESTINATION_PATH_LENGTH - projectName.length - 1;
-    const cwdBelowLimit = `/${'w'.repeat(parentLength - 2)}`;
-    const cwdAtLimit = `/${'w'.repeat(parentLength - 1)}`;
+    const root = resolve(sep);
+    const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
+    const cwdBelowLimit = `${rootPrefix}${'w'.repeat(parentLength - 1 - rootPrefix.length)}`;
+    const cwdAtLimit = `${rootPrefix}${'w'.repeat(parentLength - rootPrefix.length)}`;
 
     expect(
       validateProjectInput({ projectName, cwd: cwdBelowLimit }).cwd.length +
@@ -159,9 +161,7 @@ describe('project input validation', () => {
         projectName,
         cwd: `/${'w'.repeat(parentLength)}`,
       }),
-    ).toThrow(
-      `no more than ${MAX_PROJECT_DESTINATION_PATH_LENGTH} characters`,
-    );
+    ).toThrow(`no more than ${MAX_PROJECT_DESTINATION_PATH_LENGTH} characters`);
   });
 
   it.each([
@@ -305,9 +305,7 @@ describe('local project validation contract (SW-201)', () => {
 
   function packageJsonWithBytes(bytes: readonly number[]): Buffer {
     return Buffer.concat([
-      Buffer.from(
-        '{"name":"demo","scripts":{"test":"vitest run"},"note":"',
-      ),
+      Buffer.from('{"name":"demo","scripts":{"test":"vitest run"},"note":"'),
       Buffer.from(bytes),
       Buffer.from('"}'),
     ]);
@@ -322,6 +320,7 @@ describe('local project validation contract (SW-201)', () => {
         'project.manifest-present',
         'project.package-json.parseable',
         'project.package-json.scripts-test',
+        'project.package-json.scripts-dev',
         'project.cargo-toml.parseable',
         'project.configuration.well-formed',
       ]);
@@ -329,6 +328,7 @@ describe('local project validation contract (SW-201)', () => {
         'pass',
         'pass',
         'pass',
+        'warn',
         'pass',
         'pass',
       ]);
@@ -433,7 +433,7 @@ describe('local project validation contract (SW-201)', () => {
       );
       expect(manifest?.status).toBe('fail');
       expect(report.summary.requiredFailures).toBe(1);
-      expect(report.summary.total).toBe(5);
+      expect(report.summary.total).toBe(6);
     }));
 
   it('fails when package.json is malformed JSON', () =>

@@ -16,7 +16,6 @@ test('first SIGTERM drains active requests and repeated signals are idempotent',
   let finishResponse;
 
   const server = http.createServer((_req, res) => {
-    requestReceived; // keep reference
     finishResponse = () => {
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.end('done');

@@ -460,7 +460,7 @@ test('readiness stays unavailable and does not expose internal error details on 
 test('timeout followed by late initialization rejection logs only one generic failure', async () => {
   let rejectInitialization;
   const errors = [];
-  const server = createApiServer(
+  createApiServer(
     { STELLAR_NETWORK: 'TESTNET' },
     {
       initialize: () =>

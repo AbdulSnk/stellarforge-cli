@@ -1,10 +1,5 @@
-
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-
 import { lstatSync, type Stats } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { TextDecoder } from 'node:util';
 
 import { ValidationCliError } from '../errors/errors.js';
 import {
@@ -46,15 +41,6 @@ const PROJECT_BOUNDARY_FILENAMES = ['.git', GENERATED_MARKER_FILENAME] as const;
  * it must reach the manifest policy and be rejected, not silently treated as
  * a missing project manifest.
  */
-function hasDirectoryEntry(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function containsAny(directory: string, filenames: readonly string[]): boolean {
   return filenames.some((filename) =>
     hasDirectoryEntry(join(directory, filename)),
@@ -67,15 +53,19 @@ export function discoverProjectRoots(cwd: string): readonly string[] {
   let current = start;
 
   for (let depth = 0; depth <= MAX_PROJECT_ROOT_SEARCH_DEPTH; depth += 1) {
-    if (
+    const hasProjectEntry =
       containsAny(current, PROJECT_MANIFEST_FILENAMES) ||
-      hasDirectoryEntry(join(current, GENERATED_MARKER_FILENAME))
-    ) {
-      roots.push(current);
+      hasDirectoryEntry(join(current, GENERATED_MARKER_FILENAME));
+    const isBoundary = containsAny(current, PROJECT_BOUNDARY_FILENAMES);
+
+    // A repository or generated-project boundary is authoritative. A nested
+    // package inside that boundary must not shadow the owning project root.
+    if (isBoundary) {
+      return hasProjectEntry ? [current] : [];
     }
 
-    if (containsAny(current, PROJECT_BOUNDARY_FILENAMES)) {
-      break;
+    if (hasProjectEntry) {
+      roots.push(current);
     }
 
     const parent = dirname(current);
@@ -143,10 +133,10 @@ class FilesystemInspectionError extends Error {
  */
 function hasDirectoryEntry(path: string): boolean {
   try {
-    const stats = lstatSync(path);
-    // If it's a dangling symlink, lstatSync succeeds but isFile/isDirectory fail
-    // For project boundaries, we need the actual entry to exist and be accessible
-    return stats.isDirectory() || stats.isSymbolicLink();
+    // lstatSync does not follow symlinks, so even dangling links count as
+    // present and reach the manifest policy instead of being treated as absent.
+    lstatSync(path);
+    return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
 
@@ -187,46 +177,6 @@ export function resolveProjectPath(
  * Throws FilesystemInspectionError if a boundary marker exists but cannot
  * be safely inspected, as this prevents confident root selection.
  */
-function discoverProjectRoot(startCwd: string): string {
-  const maxParents = 8;
-  let current = resolve(startCwd);
-  let parentCount = 0;
-
-  while (parentCount < maxParents) {
-    const packageJsonPath = resolve(current, 'package.json');
-    const gitPath = resolve(current, '.git');
-    const stellarforgePath = resolve(current, '.stellarforge.json');
-
-    // Check boundary markers first. If found, this directory is the project root scope.
-    // These checks may throw FilesystemInspectionError if we can't safely inspect.
-    const hasGit = hasDirectoryEntry(gitPath);
-    const hasStellarforge = hasDirectoryEntry(stellarforgePath);
-
-    // If we found a boundary, this is the project scope; use it as root
-    if (hasGit || hasStellarforge) {
-      return current;
-    }
-
-    // No boundary found. Check if this directory has package.json
-    if (existsSync(packageJsonPath)) {
-      return current;
-    }
-
-    // Move to parent directory
-    const parent = dirname(current);
-    if (parent === current) {
-      // Reached filesystem root
-      break;
-    }
-
-    current = parent;
-    parentCount++;
-  }
-
-  // No suitable root found within bounds; return startCwd as fallback
-  return resolve(startCwd);
-}
-
 interface ProjectPackage {
   readonly name?: unknown;
   readonly scripts?: unknown;
@@ -280,9 +230,7 @@ function assertRegularPackageJson(metadata: Stats): void {
  * no entry exists; every other non-regular entry is rejected before its
  * contents can be read.
  */
-function inspectPackageJsonMetadata(
-  packagePath: string,
-): Stats | undefined {
+function inspectPackageJsonMetadata(packagePath: string): Stats | undefined {
   let metadata: Stats;
   try {
     metadata = lstatSync(packagePath);
@@ -347,6 +295,8 @@ export function readPackageJsonManifest(packagePath: string): unknown {
     throw new ValidationCliError('package.json is not valid UTF-8.');
   }
 
+  assertNoDuplicatePackageJsonKeys(snapshot.content);
+
   try {
     return JSON.parse(snapshot.content) as unknown;
   } catch (error) {
@@ -368,7 +318,11 @@ function readProjectPackage(projectRoot: string): ProjectPackage {
   return readPackageJsonManifest(packagePath) as ProjectPackage;
 }
 
-export const SUPPORTED_DEVELOPMENT_SCRIPTS = ['dev', 'start', 'start:backend'] as const;
+export const SUPPORTED_DEVELOPMENT_SCRIPTS = [
+  'dev',
+  'start',
+  'start:backend',
+] as const;
 
 export function findSupportedDevelopmentScript(
   scripts: Record<string, unknown>,
@@ -399,19 +353,15 @@ function selectDevelopmentScript(scripts: Record<string, unknown>): string {
 }
 
 export function resolveDevProcessPlan(cwd: string): readonly DevProcessSpec[] {
-
   let projectRoot: string;
   try {
-    projectRoot = discoverProjectRoot(cwd);
+    projectRoot = selectProjectRoot(cwd, 'dev');
   } catch (error) {
     if (error instanceof FilesystemInspectionError) {
       throw new ValidationCliError(error.message);
     }
     throw error;
   }
-
-
-  const projectRoot = selectProjectRoot(cwd, 'dev');
 
   const projectPackage = readProjectPackage(projectRoot);
 
@@ -427,7 +377,6 @@ export function resolveDevProcessPlan(cwd: string): readonly DevProcessSpec[] {
     projectPackage.scripts as Record<string, unknown>,
   );
   const label = packageProcessLabel(projectPackage.name);
-
   const npm = createNpmInvocation(['run', script]);
 
   return [
