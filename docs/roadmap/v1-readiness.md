@@ -60,7 +60,9 @@ Supported runtime contract:
 | Linux / Node 22.13 | CI matrix | Automated |
 | Linux / Node 24 | CI matrix | Automated |
 | macOS / Node 22.13 | CI matrix | Automated |
+| macOS / Node 24 | CI matrix | Automated |
 | Windows / Node 22.13 | CI matrix | Automated |
+| Windows / Node 24 | CI matrix | Automated |
 | package engine range matches documented support | package metadata + documentation review | Manual |
 | Stellar CLI invocation still matches the supported upstream CLI contract | release-candidate compatibility review | Manual |
 

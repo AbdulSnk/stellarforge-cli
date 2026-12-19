@@ -440,7 +440,9 @@ describe('critical path: end-to-end generation and E2E wiring', () => {
       'Linux / Node 22',
       'Linux / Node 24',
       'macOS / Node 22',
+      'macOS / Node 24',
       'Windows / Node 22',
+      'Windows / Node 24',
     ]) {
       expect(ciWorkflow).toContain(target);
     }
@@ -475,6 +477,13 @@ describe('critical path: supported platform contract', () => {
       'Windows (GitHub-hosted Windows)',
     ]) {
       expect(platformSupport).toContain(platform);
+    }
+    for (const target of [
+      '| Linux (GitHub-hosted Ubuntu) | Node.js 24 LTS |',
+      '| macOS (GitHub-hosted macOS) | Node.js 24 LTS |',
+      '| Windows (GitHub-hosted Windows) | Node.js 24 LTS |',
+    ]) {
+      expect(platformSupport).toContain(target);
     }
     expect(platformSupport).toContain('cmd.exe /d /s /c npm');
     expect(platformSupport).toContain('cargo.exe');
@@ -523,7 +532,9 @@ describe('critical path: generated-project smoke coverage (SW-202)', () => {
       'Linux / Node 22',
       'Linux / Node 24',
       'macOS / Node 22',
+      'macOS / Node 24',
       'Windows / Node 22',
+      'Windows / Node 24',
     ]) {
       expect(ciWorkflow).toContain(target);
     }

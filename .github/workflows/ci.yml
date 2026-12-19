@@ -85,9 +85,17 @@ jobs:
             os: macos-latest
             node: '22.13.0'
 
+          - name: macOS / Node 24
+            os: macos-latest
+            node: '24'
+
           - name: Windows / Node 22
             os: windows-latest
             node: '22.13.0'
+
+          - name: Windows / Node 24
+            os: windows-latest
+            node: '24'
 
     steps:
       - name: Checkout repository

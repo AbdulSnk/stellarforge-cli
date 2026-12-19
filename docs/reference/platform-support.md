@@ -9,7 +9,9 @@ StellarForge CLI treats supported-platform failures as release blockers unless a
 | Linux (GitHub-hosted Ubuntu) | Node.js 22.13+ LTS | Full quality gate, tests, build, generated-project smoke |
 | Linux (GitHub-hosted Ubuntu) | Node.js 24 LTS | Tests, build, generated-project smoke |
 | macOS (GitHub-hosted macOS) | Node.js 22.13+ LTS | Tests, build, generated-project smoke |
+| macOS (GitHub-hosted macOS) | Node.js 24 LTS | Tests, build, generated-project smoke |
 | Windows (GitHub-hosted Windows) | Node.js 22.13+ LTS | Tests, build, generated-project smoke |
+| Windows (GitHub-hosted Windows) | Node.js 24 LTS | Tests, build, generated-project smoke |
 
 The package engine range remains `Node.js >=22.13.0 <25` and `npm >=10.9.0`, matching `package.json`. Node.js 22 and Node.js 24 are the supported LTS majors for the current MVP. Intermediate non-LTS Node releases are not release-validation targets. These documented ranges mirror the CI matrix and must not be expanded or contracted without a policy review.
 
