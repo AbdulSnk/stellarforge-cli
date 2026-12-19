@@ -54,6 +54,42 @@ const CORRELATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const METHOD_PATTERN = /^[A-Z]{1,10}$/;
 const SAFE_LOG_PATHS = new Set(['/health', '/ready', '/stellar/network']);
 
+// Secret-like patterns that should not be reused as correlation IDs
+const SECRET_PATTERNS = [
+  /^bearer[_\s]?/i, // OAuth bearer tokens
+  /^(sk|pk|api)[_-]/i, // API keys (Stripe: sk_, pk_; general: api_)
+  /^(dAPI|SA|public)[-_]/i, // Secret key indicators (dAPI, SA, public)
+  /^(client_secret|access_token|refresh_token|token)[_-]/i, // OAuth flows
+  /^aws[_-]/i, // AWS credentials
+  /^ghp_|^gho_|^ghu_|^ghs_|^ghu_/i, // GitHub tokens
+  /^sl[ao]_/i, // Slack tokens (xoxb, xoxp prefixes via general pattern)
+  /^xox[bapsr]\-/i, // Slack tokens (more explicit)
+  /^[SGT][A-Z0-9]{30,}$/, // Stellar StrKeys (account, public, test keys - typically 32-56 chars)
+];
+
+// Check if a correlation ID looks like it could contain secrets
+function isSafeCorrelationId(value) {
+  if (typeof value !== 'string' || !CORRELATION_ID_PATTERN.test(value)) {
+    return false;
+  }
+
+  // Reject values matching known secret patterns
+  if (SECRET_PATTERNS.some((pattern) => pattern.test(value))) {
+    return false;
+  }
+
+  // Reject values that are too high-entropy (more than half non-alphanumeric)
+  // This catches random-looking base64 or hex strings that could be tokens
+  const nonAlphanumeric = (value.match(/[._:-]/g) || []).length;
+  const alphanumeric = value.length - nonAlphanumeric;
+  if (nonAlphanumeric > 0 && nonAlphanumeric / value.length > 0.5) {
+    // High proportion of special chars suggests encoded data
+    return false;
+  }
+
+  return true;
+}
+
 export const BASELINE_SECURITY_HEADERS = Object.freeze({
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
@@ -61,7 +97,7 @@ export const BASELINE_SECURITY_HEADERS = Object.freeze({
 });
 
 export function resolveCorrelationId(value) {
-  if (typeof value === 'string' && CORRELATION_ID_PATTERN.test(value)) {
+  if (isSafeCorrelationId(value)) {
     return value;
   }
 
