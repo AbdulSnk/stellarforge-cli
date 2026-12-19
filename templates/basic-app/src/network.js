@@ -122,12 +122,36 @@ function resolvePassphrase(override, defaultValue) {
   return trimmed;
 }
 
+function assertNetworkConsistency(network, config) {
+  const defaults = SUPPORTED_NETWORKS[network];
+  if (config.networkPassphrase !== defaults.networkPassphrase) {
+    throw new TypeError(
+      `STELLAR_NETWORK_PASSPHRASE does not match the "${network}" network configuration.`,
+    );
+  }
+
+  const endpointChecks = [
+    ['STELLAR_HORIZON_URL', config.horizonUrl],
+    ['STELLAR_RPC_URL', config.rpcUrl],
+  ];
+  for (const [name, value] of endpointChecks) {
+    const host = new globalThis.URL(value).hostname.toLowerCase();
+    const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+    if (network === 'local' && !isLocalHost) {
+      throw new TypeError(`${name} must target a local endpoint when STELLAR_NETWORK=local.`);
+    }
+    if (network === 'testnet' && isLocalHost) {
+      throw new TypeError(`${name} must not target a local endpoint when STELLAR_NETWORK=testnet.`);
+    }
+  }
+}
+
 export function getNetworkConfig(source = globalThis.process.env) {
   const env = readEnv(source);
   const network = resolveNetworkIdentifier(env);
   const defaults = SUPPORTED_NETWORKS[network];
 
-  return {
+  const config = {
     network,
     horizonUrl: resolveEndpoint(
       'STELLAR_HORIZON_URL',
@@ -144,4 +168,6 @@ export function getNetworkConfig(source = globalThis.process.env) {
       defaults.networkPassphrase,
     ),
   };
+  assertNetworkConsistency(network, config);
+  return config;
 }
