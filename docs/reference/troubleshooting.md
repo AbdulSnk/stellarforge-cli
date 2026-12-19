@@ -85,10 +85,13 @@ A project name must be a single new directory name. Leading and trailing whitesp
 - is empty, `.`, or `..`;
 - contains a path separator or is an absolute path;
 - contains characters other than letters, numbers, dots, underscores, and hyphens (spaces included), or does not start with a letter or number;
+- is longer than 255 characters or would make the resolved destination path longer than 259 characters;
 - ends with a dot;
 - matches a reserved Windows device name: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, or `LPT1` to `LPT9`.
 
 Reserved names are rejected case-insensitively, with or without an extension such as `con.txt`, and the same names are refused on Linux, macOS, and Windows. Similar names such as `console`, `com10`, or `demo.con` are accepted. Choose a different name and run `stellarforge new` again.
+
+The 255-character component cap follows portable filesystem component limits. The resolved destination is also capped at 259 characters to stay below the legacy Windows path limit. If the destination is too long, choose a shorter project name or run the command from a shorter working-directory path.
 
 ## `stellarforge doctor` reports failures
 

@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { extname, resolve } from 'node:path';
 import { URL } from 'node:url';
 import { TextDecoder } from 'node:util';
@@ -36,7 +37,16 @@ export const BACKEND_DEFAULTS = Object.freeze({
 });
 
 const SUPPORTED_NETWORK = 'TESTNET';
-const NON_TESTNET_HOST_PATTERN = /(?:^|[.-])(mainnet|pubnet|public)(?:[.-]|$)/i;
+const TESTNET_ENDPOINT_HOSTS = Object.freeze({
+  STELLAR_HORIZON_URL: 'horizon-testnet.stellar.org',
+  STELLAR_RPC_URL: 'soroban-testnet.stellar.org',
+});
+const MAINNET_ENDPOINT_HOSTS = new Set([
+  'horizon.stellar.org',
+  'soroban.stellar.org',
+  'horizon-mainnet.stellar.org',
+  'soroban-mainnet.stellar.org',
+]);
 
 export class BackendConfigurationError extends Error {
   constructor(message) {
@@ -86,6 +96,17 @@ function parseEndpoint(name, value, errors) {
   return parsed;
 }
 
+function isLocalDevelopmentHostname(hostname) {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (normalized === 'localhost' || normalized.endsWith('.localhost')) {
+    return true;
+  }
+  if (isIP(normalized) === 4) {
+    return normalized.startsWith('127.');
+  }
+  return normalized === '::1';
+}
+
 export function validateBackendConfig(config) {
   const errors = [];
   const network =
@@ -111,10 +132,22 @@ export function validateBackendConfig(config) {
 
   for (const [name, value] of endpoints) {
     const parsed = parseEndpoint(name, value, errors);
+    if (!parsed || network !== SUPPORTED_NETWORK) {
+      continue;
+    }
+
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    const isKnownMainnetEndpoint = MAINNET_ENDPOINT_HOSTS.has(hostname);
+    const isCanonicalTestnetEndpoint =
+      TESTNET_ENDPOINT_HOSTS[name] === hostname;
+    const isApprovedCustomEndpoint =
+      config?.allowCustomTestnetEndpoints === true;
+
     if (
-      parsed &&
-      network === SUPPORTED_NETWORK &&
-      NON_TESTNET_HOST_PATTERN.test(parsed.hostname)
+      isKnownMainnetEndpoint ||
+      (!isCanonicalTestnetEndpoint &&
+        !isLocalDevelopmentHostname(hostname) &&
+        !isApprovedCustomEndpoint)
     ) {
       errors.push(
         `${name} points to a non-Testnet Stellar endpoint; this starter supports TESTNET only.`,
@@ -136,6 +169,8 @@ export function getBackendConfig(env = globalThis.process.env) {
     network: env.STELLAR_NETWORK ?? BACKEND_DEFAULTS.network,
     horizonUrl: env.STELLAR_HORIZON_URL ?? BACKEND_DEFAULTS.horizonUrl,
     rpcUrl: env.STELLAR_RPC_URL ?? BACKEND_DEFAULTS.rpcUrl,
+    allowCustomTestnetEndpoints:
+      env.STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS === 'true',
     port: parsePort(env.BACKEND_PORT ?? BACKEND_DEFAULTS.port),
   };
 }

@@ -55,6 +55,8 @@ The service exposes two probes with different contracts:
 
 Both probes return `application/json`, respond `404 {"error":"not_found"}` to non-`GET` methods and to any other path, and never perform Stellar RPC/Horizon calls or embed configuration.
 
+Request completion logs retain method, status, duration, and correlation ID. The logged `path` is an allow-listed route template (`/health`, `/ready`, or `/stellar/network`); every other path is recorded as `<unmatched>`, so identifier-bearing path segments are never persisted. Query strings, fragments, headers, and request bodies are not logged. Initialization failure is reported once through the configured logger's `error` method, or `console.error` when that method is not provided, using only a generic message.
+
 ## Environment configuration
 
 Copy the example file when you want to override defaults:

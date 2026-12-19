@@ -14,6 +14,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { ValidationCliError } from '../src/errors/errors.js';
 import { createValidateCommand } from '../src/commands/validate.js';
 import {
+  MAX_PROJECT_DESTINATION_PATH_LENGTH,
+  MAX_PROJECT_NAME_LENGTH,
   planProjectDestination,
   validateProjectInput,
 } from '../src/generator/validation.js';
@@ -112,6 +114,55 @@ describe('project input validation', () => {
       expect(validated.cwd).toBe(resolve('./workspace/..'));
     },
   );
+
+  it('accepts project-name components at the portable length boundary', () => {
+    for (const length of [
+      MAX_PROJECT_NAME_LENGTH - 1,
+      MAX_PROJECT_NAME_LENGTH,
+    ]) {
+      expect(
+        validateProjectInput({
+          projectName: `a${'b'.repeat(length - 1)}`,
+          cwd: '/',
+        }).projectName,
+      ).toHaveLength(length);
+    }
+
+    expect(() =>
+      validateProjectInput({
+        projectName: `a${'b'.repeat(MAX_PROJECT_NAME_LENGTH)}`,
+        cwd: '/',
+      }),
+    ).toThrow(`no more than ${MAX_PROJECT_NAME_LENGTH} characters`);
+  });
+
+  it('rejects destinations beyond the portable absolute-path boundary', () => {
+    const projectName = 'x';
+    const parentLength =
+      MAX_PROJECT_DESTINATION_PATH_LENGTH - projectName.length - 1;
+    const cwdBelowLimit = `/${'w'.repeat(parentLength - 2)}`;
+    const cwdAtLimit = `/${'w'.repeat(parentLength - 1)}`;
+
+    expect(
+      validateProjectInput({ projectName, cwd: cwdBelowLimit }).cwd.length +
+        projectName.length +
+        1,
+    ).toBe(MAX_PROJECT_DESTINATION_PATH_LENGTH - 1);
+    expect(
+      validateProjectInput({ projectName, cwd: cwdAtLimit }).cwd.length +
+        projectName.length +
+        1,
+    ).toBe(MAX_PROJECT_DESTINATION_PATH_LENGTH);
+
+    expect(() =>
+      validateProjectInput({
+        projectName,
+        cwd: `/${'w'.repeat(parentLength)}`,
+      }),
+    ).toThrow(
+      `no more than ${MAX_PROJECT_DESTINATION_PATH_LENGTH} characters`,
+    );
+  });
 
   it.each([
     '   ',

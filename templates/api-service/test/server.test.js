@@ -380,13 +380,50 @@ test('readiness reports unavailable until a delayed initialization completes', a
   }
 });
 
+test('synchronous configuration failure logs once through the injected logger', () => {
+  const errors = [];
+  let initializeCalls = 0;
+
+  createApiServer(
+    { API_PORT: 'invalid-port-value' },
+    {
+      initialize: () => {
+        initializeCalls += 1;
+      },
+      logger: { error: (message) => errors.push(message) },
+    },
+  );
+
+  assert.equal(initializeCalls, 0);
+  assert.deepEqual(errors, ['Service initialization failed.']);
+});
+
+test('missing injected error logger safely falls back to console.error', () => {
+  const errors = [];
+  const originalError = globalThis.console.error;
+  globalThis.console.error = (message) => errors.push(message);
+
+  try {
+    createApiServer(
+      { API_PORT: 'invalid-port-value' },
+      { logger: { info() {} } },
+    );
+  } finally {
+    globalThis.console.error = originalError;
+  }
+
+  assert.deepEqual(errors, ['Service initialization failed.']);
+});
+
 test('readiness stays unavailable and does not expose internal error details on failure', async () => {
+  const errors = [];
   const server = createApiServer(
     { STELLAR_NETWORK: 'TESTNET' },
     {
       initialize: () =>
         Promise.reject(new Error('secret C:\\internal\\path bootstrap')),
       initializationTimeoutMs: 5000,
+      logger: { error: (message) => errors.push(message) },
     },
   );
   server.listen(0, '127.0.0.1');
@@ -399,6 +436,8 @@ test('readiness stays unavailable and does not expose internal error details on 
     // Let the initialization rejection settle.
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(errors, ['Service initialization failed.']);
 
     const ready = await globalThis.fetch(`${baseUrl}/ready`);
     assert.equal(ready.status, 503);
@@ -415,6 +454,31 @@ test('readiness stays unavailable and does not expose internal error details on 
       server.close((error) => (error ? reject(error) : resolve()));
     });
   }
+});
+
+test('timeout followed by late initialization rejection logs only one generic failure', async () => {
+  let rejectInitialization;
+  const errors = [];
+  const server = createApiServer(
+    { STELLAR_NETWORK: 'TESTNET' },
+    {
+      initialize: () =>
+        new Promise((_resolve, reject) => {
+          rejectInitialization = reject;
+        }),
+      initializationTimeoutMs: 20,
+      logger: { error: (message) => errors.push(message) },
+    },
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(errors, ['Service initialization failed.']);
+
+  rejectInitialization(new Error('late secret initialization failure'));
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(errors, ['Service initialization failed.']);
 });
 
 test('readiness fails within the bounded initialization timeout', async () => {
@@ -633,6 +697,47 @@ test('request logs contain only bounded transport metadata and never sensitive i
     assert.doesNotMatch(
       lines[0],
       /super-secret|hunter2|token=|password=|authorization|cookie/i,
+    );
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('request logs use route templates instead of sensitive or unknown path segments', async () => {
+  const lines = [];
+  const server = createApiServer(
+    {},
+    { logger: { info: (line) => lines.push(line) } },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+    const paths = [
+      '/health?token=query-secret#fragment-secret',
+      '/users/person@example.com',
+      '/reset/reset-token-secret',
+      '/records/550e8400-e29b-41d4-a716-446655440000',
+      '/assets/app.js',
+    ];
+
+    await rawRequest(port, paths[0]);
+    for (const path of paths.slice(1)) {
+      await globalThis.fetch(`http://127.0.0.1:${port}${path}`);
+    }
+
+    assert.equal(lines.length, paths.length);
+    const records = lines.map((line) => JSON.parse(line));
+    assert.deepEqual(
+      records.map((record) => record.path),
+      ['/health', '<unmatched>', '<unmatched>', '<unmatched>', '<unmatched>'],
+    );
+    assert.doesNotMatch(
+      lines.join('\n'),
+      /query-secret|fragment-secret|person@example\.com|reset-token-secret|550e8400|app\.js/,
     );
   } finally {
     await new Promise((resolve, reject) => {
