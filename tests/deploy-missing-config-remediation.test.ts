@@ -202,6 +202,9 @@ describe('deploy missing-configuration remediation', () => {
         '--source',
         'deployer',
       ]);
+      child.stdout.write(
+        'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4\n',
+      );
       child.exitWith(0);
       await running;
 

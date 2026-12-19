@@ -234,7 +234,11 @@ describe('SW-103: Testnet deployment documentation conformance', () => {
             spawnProcess: () => {
               executedPlan = true;
               const child = new FakeChildProcess();
-              void child.finish(0);
+              void child.finish(0, {
+                stdout: [
+                  'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4\n',
+                ],
+              });
               return child;
             },
           });

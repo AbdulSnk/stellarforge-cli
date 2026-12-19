@@ -26,6 +26,8 @@ import {
 } from './helpers/index.js';
 
 const PROCESS_TEST_TIMEOUT_MS = 45_000;
+const DEPLOY_CONTRACT_ID =
+  'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
 
 const readRepositoryFile = (...segments: string[]): string =>
   readFileSync(join(repositoryRoot, ...segments), 'utf8');
@@ -298,7 +300,7 @@ describe('critical path: deployment security', () => {
       });
 
       const running = command.parseAsync(['node', 'deploy']);
-      child.stdout.write('CFAKECONTRACTID\n');
+      child.stdout.write(`${DEPLOY_CONTRACT_ID}\n`);
       child.exit(0);
       await running;
 
@@ -321,7 +323,7 @@ describe('critical path: deployment security', () => {
         'Deploying smart contract to Stellar Testnet.',
       );
       expect(captured.stdoutText()).toContain(
-        '[stellar:deploy] CFAKECONTRACTID',
+        `[stellar:deploy] ${DEPLOY_CONTRACT_ID}`,
       );
       expect(captured.stdoutText()).not.toMatch(SECRET_PATTERNS);
       expect(captured.stderrText()).not.toMatch(SECRET_PATTERNS);
@@ -412,7 +414,7 @@ describe('critical path: end-to-end generation and E2E wiring', () => {
     expect(e2e).toContain('dist');
     expect(e2e).toContain('shell: false');
     expect(e2e).toContain('fakeStellar');
-    expect(e2e).toContain('CFAKECONTRACTID');
+    expect(e2e).toContain(DEPLOY_CONTRACT_ID);
     expect(e2e).toContain('SECRET|TOKEN|PRIVATE KEY');
     expect(e2e).toContain('doesNotMatch');
     expect(e2e).not.toMatch(/mainnet|api\.stellar\.org|horizon/iu);

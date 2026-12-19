@@ -36,6 +36,9 @@ const DEPLOY_ARGS = [
   'deployer',
 ];
 
+const VALID_CONTRACT_ID =
+  'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+
 async function runDeploy(
   child: FakeChildProcess,
   drive: (child: FakeChildProcess) => Promise<void>,
@@ -73,7 +76,10 @@ describe('deploy stdout/stderr secret non-reflection', () => {
       new FakeChildProcess(),
       (child) =>
         child.finish(0, {
-          stdout: [...SECRET_FIXTURE_LINES.map((line) => `${line}\n`)],
+          stdout: [
+            ...SECRET_FIXTURE_LINES.map((line) => `${line}\n`),
+            `${VALID_CONTRACT_ID}\n`,
+          ],
           stderr: [...SECRET_FIXTURE_LINES.map((line) => `${line}\n`)],
         }),
     );
@@ -90,6 +96,7 @@ describe('deploy stdout/stderr secret non-reflection', () => {
   it('redacts a secret split across subprocess output chunks', async () => {
     const { captured } = await runDeploy(new FakeChildProcess(), (child) =>
       child.finish(0, {
+        stdout: [`${VALID_CONTRACT_ID}\n`],
         stderr: [
           `leaked ${SECRET_STRKEY_FIXTURE.slice(0, 20)}`,
           `${SECRET_STRKEY_FIXTURE.slice(20, 40)}`,
@@ -108,7 +115,12 @@ describe('deploy stdout/stderr secret non-reflection', () => {
 
   it('redacts an unterminated final line flushed on exit', async () => {
     const { captured } = await runDeploy(new FakeChildProcess(), (child) =>
-      child.finish(0, { stdout: [`Secret key: ${SECRET_STRKEY_FIXTURE}`] }),
+      child.finish(0, {
+        stdout: [
+          `${VALID_CONTRACT_ID}\n`,
+          `Secret key: ${SECRET_STRKEY_FIXTURE}`,
+        ],
+      }),
     );
 
     expect(captured.stdoutText()).toContain(

@@ -145,7 +145,7 @@ try {
       '  echo "unexpected stellar args" >&2',
       '  exit 64',
       'fi',
-      'echo "CFAKECONTRACTID"',
+      'echo "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4"',
       '',
     ].join('\n'),
   );
@@ -161,7 +161,7 @@ try {
         '  process.stderr.write("unexpected stellar args\\n");',
         '  process.exit(64);',
         '}',
-        'process.stdout.write("CFAKECONTRACTID\\n");',
+        'process.stdout.write("CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4\\n");',
         '',
       ].join('\n'),
     );
@@ -173,7 +173,10 @@ try {
   });
   expectSuccessful(deploy, 'mocked Testnet deploy');
   assert.match(deploy.stdout, /Deploying smart contract to Stellar Testnet\./);
-  assert.match(deploy.stdout, /CFAKECONTRACTID/);
+  assert.match(
+    deploy.stdout,
+    /CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4/,
+  );
   assert.doesNotMatch(deploy.stdout, /SECRET/);
 
   process.stdout.write('StellarForge linked CLI MVP smoke path passed.\n');

@@ -163,7 +163,7 @@ describe('Stellar Testnet deployment end-to-end fixtures', () => {
       });
 
       const running = command.parseAsync(deployArgs());
-      child.stdout.write(`Contract deployed with ID: ${CONTRACT_ID}\n`);
+      child.stdout.write(`${CONTRACT_ID}\n`);
       child.exitWith(0);
       await running;
 
@@ -171,7 +171,7 @@ describe('Stellar Testnet deployment end-to-end fixtures', () => {
         'Deploying smart contract to Stellar Testnet.',
       );
       expect(captured.stdoutText()).toContain(
-        `[stellar:deploy] Contract deployed with ID: ${CONTRACT_ID}`,
+        `[stellar:deploy] ${CONTRACT_ID}`,
       );
       expect(captured.stderrText()).toBe('');
     }));
@@ -188,7 +188,7 @@ describe('Stellar Testnet deployment end-to-end fixtures', () => {
       });
 
       const running = command.parseAsync(deployArgs());
-      child.stdout.write(`Contract deployed with ID: ${CONTRACT_ID}\n`);
+      child.stdout.write(`${CONTRACT_ID}\n`);
       child.stdout.write('note: extra informational line\n');
       child.stderr.write('warning: simulated non-fatal notice\n');
       child.stdout.write('error-like text that is not fatal\n');
@@ -239,7 +239,7 @@ describe('Stellar Testnet deployment end-to-end fixtures', () => {
       });
 
       const running = command.parseAsync(deployArgs());
-      child.stdout.write(`Contract deployed with ID: ${CONTRACT_ID}\n`);
+      child.stdout.write(`${CONTRACT_ID}\n`);
       child.exitWith(0);
       await running;
 
