@@ -66,23 +66,38 @@ node --env-file=.env src/start.js
 
 Supported values and defaults:
 
-- `API_HOST` – local interface to bind (default: `127.0.0.1`);
+- `API_HOST` – local interface to bind (default: `127.0.0.1`); loopback addresses are `localhost`, `127.0.0.1`, `::1`, and `[::1]`. Non-loopback values emit a startup warning (see public-bind policy below);
 - `API_PORT` – port number between 1 and 65535 (default: `3000`);
 - `API_CORS_ALLOWED_ORIGINS` ? optional comma-separated allowlist of explicit browser origins; closed by default when unset (the example file keeps this commented out).
-- `STELLAR_NETWORK` – network identifier such as `TESTNET`, `FUTURENET`, or `STANDALONE` (default: `TESTNET`);
-- `STELLAR_HORIZON_URL` – Horizon API endpoint (default: `https://horizon-testnet.stellar.org`);
-- `STELLAR_RPC_URL` – Soroban RPC endpoint (default: `https://soroban-testnet.stellar.org`).
+- `STELLAR_NETWORK` – supported network identifier: `TESTNET` (default) or `LOCAL` (case-insensitive);
+- `STELLAR_HORIZON_URL` – Horizon API endpoint (defaults to `https://horizon-testnet.stellar.org` for `TESTNET`, or `http://127.0.0.1:8000` for `LOCAL`);
+- `STELLAR_RPC_URL` – Soroban RPC endpoint (defaults to `https://soroban-testnet.stellar.org` for `TESTNET`, or `http://127.0.0.1:8000/rpc` for `LOCAL`).
+
+### Network configuration policy
+
+- Supported identifiers are `TESTNET` and `LOCAL`; arbitrary custom network names are rejected with a stable `STELLAR_NETWORK` configuration error.
+- Each identifier selects matching Horizon and Soroban RPC defaults. `TESTNET` defaults to the public Testnet endpoints; `LOCAL` defaults to the Stellar Quickstart loopback endpoints.
+- Endpoint overrides are allowed but must remain consistent with the selected network: `TESTNET` rejects known non-Testnet hosts such as `mainnet`, `pubnet`, `public`, and `futurenet`, while `LOCAL` requires loopback endpoints.
+- No network passphrase is accepted or exposed because this starter does not sign transactions. If signing is added later, passphrases must be configured explicitly per network rather than inferred.
+- Configuration loading is local and performs no network requests.
 
 ### Validation rules
 
 Configuration is validated at startup via `src/config.js`:
 
-- Remote Stellar endpoints must use HTTPS; plain HTTP is allowed only for `localhost` and `127.0.0.1` development (e.g. `http://127.0.0.1:8000`);
+- Remote Stellar endpoints must use HTTPS; plain HTTP is allowed only for loopback development (`localhost`, `127.0.0.1`, and `[::1]`, e.g. `http://127.0.0.1:8000`);
 - Endpoint URLs must be valid absolute URLs and cannot contain embedded credentials or secrets, fragments, query strings, or whitespace;
 - `API_PORT` must be a valid integer port between 1 and 65535;
-- `STELLAR_NETWORK` and `API_HOST` must not be empty.
+- `STELLAR_NETWORK` must be `TESTNET` or `LOCAL` and `API_HOST` must not be empty;
+- CORS origins must be explicit origins; remote origins must use HTTPS and plain HTTP origins are accepted only for `localhost`, `127.0.0.1`, and `[::1]`.
 
 `.env` is ignored by Git. Never commit secret keys, seed phrases, signing material, or production credentials.
+
+### Public bind exposure policy
+
+Loopback binding is the default and is intended for local development. Setting `API_HOST` to a non-loopback interface remains configurable, but the service emits a strong startup warning that does not echo the configured host value.
+
+The starter routes (`/health`, `/ready`, and `/stellar/network`) are unauthenticated. Binding beyond loopback can expose them to other machines, and CORS is a browser access policy, **not** authentication or authorization. Before any public deployment, add authentication, rate limiting, TLS termination, and a logging review.
 
 ## Check and test
 
@@ -103,7 +118,7 @@ The starter intentionally does not fabricate account, payment, contract, or tran
 
 Cross-origin requests are **closed by default**. The service only reflects an `Origin` when it is explicitly listed in `API_CORS_ALLOWED_ORIGINS`; unlisted origins are rejected, and no CORS headers are added for same-origin/non-browser requests.
 
-- `API_CORS_ALLOWED_ORIGINS` format: comma-separated absolute origins (scheme + host + optional port), for example `https://app.example.com,https://admin.example.com`. Wildcards (`*`), credentialed origins, and non-origin values are not accepted.
+- `API_CORS_ALLOWED_ORIGINS` format: comma-separated absolute origins (scheme + host + optional port), for example `https://app.example.com,https://admin.example.com`. Wildcards (`*`), credentialed origins, and non-origin values are not accepted. Remote origins must use HTTPS; plain HTTP origins are allowed only for loopback hosts (`localhost`, `127.0.0.1`, and `[::1]`), and lookalike hosts are not treated as loopback.
 - Preflight (`OPTIONS`) advertises only the methods and headers this starter actually uses:
   - `Access-Control-Allow-Methods`: `GET, OPTIONS`
   - `Access-Control-Allow-Headers`: `content-type, x-correlation-id, x-request-id`

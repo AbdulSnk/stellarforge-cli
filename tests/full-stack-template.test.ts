@@ -94,6 +94,8 @@ describe('Full Stack template', () => {
         expect(generatedReadme).toContain('/index.html');
         expect(generatedReadme).toContain('Retry backend status');
         expect(generatedReadme).toContain('before opening a socket');
+        expect(generatedReadme).toContain('BACKEND_HOST');
+        expect(generatedReadme).toContain('Public bind exposure policy');
         // Port-collision guidance (issue SW-196).
         expect(generatedReadme).toContain('EADDRINUSE');
         expect(generatedReadme).toContain('BACKEND_PORT');

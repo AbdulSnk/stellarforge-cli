@@ -65,7 +65,7 @@ describe('API Service template', () => {
         expect(environmentExample).toContain('STELLAR_NETWORK=TESTNET');
         expect(environmentExample).toContain('STELLAR_HORIZON_URL=https://');
         expect(environmentExample).toContain('STELLAR_RPC_URL=https://');
-        expect(environmentExample).toContain('STELLAR_NETWORK=STANDALONE');
+        expect(environmentExample).toContain('STELLAR_NETWORK=LOCAL');
         expect(environmentExample).toContain('http://127.0.0.1:8000');
         expect(environmentExample).not.toMatch(/SECRET|SEED|PRIVATE_KEY/);
 
@@ -84,6 +84,9 @@ describe('API Service template', () => {
         expect(generatedReadme).toContain('Never commit secret keys');
         expect(generatedReadme).toContain('official Stellar documentation');
         expect(generatedReadme).toContain('Validation rules');
+        expect(generatedReadme).toContain('Network configuration policy');
+        expect(generatedReadme).toContain('Public bind exposure policy');
+        expect(generatedReadme).toContain('CORS');
         expect(generatedReadme).toContain(
           'https://horizon-testnet.stellar.org',
         );

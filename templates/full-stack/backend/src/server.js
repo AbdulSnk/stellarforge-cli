@@ -29,6 +29,7 @@ export const STATIC_MIME_TYPES = Object.freeze({
 });
 
 export const BACKEND_DEFAULTS = Object.freeze({
+  host: '127.0.0.1',
   network: 'TESTNET',
   horizonUrl: 'https://horizon-testnet.stellar.org',
   rpcUrl: 'https://soroban-testnet.stellar.org',
@@ -37,12 +38,41 @@ export const BACKEND_DEFAULTS = Object.freeze({
 
 const SUPPORTED_NETWORK = 'TESTNET';
 const NON_TESTNET_HOST_PATTERN = /(?:^|[.-])(mainnet|pubnet|public)(?:[.-]|$)/i;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+export function isLoopbackHost(value) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+
+  return LOOPBACK_HOSTS.has(value.trim().toLowerCase());
+}
+
+export function getPublicBindWarning(config) {
+  if (isLoopbackHost(config?.host)) {
+    return null;
+  }
+
+  return (
+    'Warning: binding the Full Stack backend beyond loopback exposes unauthenticated starter endpoints. ' +
+    'CORS is not authentication or authorization and does not protect direct API clients. ' +
+    'Before public deployment, add authentication, rate limiting, TLS termination, and logging review.'
+  );
+}
 
 export class BackendConfigurationError extends Error {
   constructor(message) {
     super(message);
     this.name = 'BackendConfigurationError';
   }
+}
+
+function parseHost(value) {
+  if (value === undefined || value === null) {
+    return BACKEND_DEFAULTS.host;
+  }
+
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 function parsePort(value) {
@@ -93,6 +123,9 @@ export function validateBackendConfig(config) {
       ? config.network.trim().toUpperCase()
       : '';
 
+  if (typeof config?.host !== 'string' || config.host.trim().length === 0) {
+    errors.push('BACKEND_HOST must not be empty.');
+  }
   if (
     !Number.isInteger(config?.port) ||
     config.port < 1 ||
@@ -133,6 +166,7 @@ export function validateBackendConfig(config) {
 
 export function getBackendConfig(env = globalThis.process.env) {
   return {
+    host: parseHost(env.BACKEND_HOST),
     network: env.STELLAR_NETWORK ?? BACKEND_DEFAULTS.network,
     horizonUrl: env.STELLAR_HORIZON_URL ?? BACKEND_DEFAULTS.horizonUrl,
     rpcUrl: env.STELLAR_RPC_URL ?? BACKEND_DEFAULTS.rpcUrl,
