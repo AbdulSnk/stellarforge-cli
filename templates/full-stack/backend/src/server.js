@@ -473,9 +473,10 @@ export function createRequestHandler(
   env = globalThis.process.env,
   options = {},
 ) {
-  const maxBodyBytes = Number.isFinite(options.maxBodyBytes)
-    ? options.maxBodyBytes
-    : MAX_REQUEST_BODY_BYTES;
+  const maxBodyBytes =
+    Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
+      ? options.maxBodyBytes
+      : MAX_REQUEST_BODY_BYTES;
 
   const staticDir = resolve(
     options.staticDir ??
