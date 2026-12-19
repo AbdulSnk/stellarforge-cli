@@ -9,9 +9,11 @@ StellarForge CLI treats supported-platform failures as release blockers unless a
 | Linux (GitHub-hosted Ubuntu) | Node.js 22.13+ LTS | Full quality gate, tests, build, generated-project smoke |
 | Linux (GitHub-hosted Ubuntu) | Node.js 24 LTS | Tests, build, generated-project smoke |
 | macOS (GitHub-hosted macOS) | Node.js 22.13+ LTS | Tests, build, generated-project smoke |
+| macOS (GitHub-hosted macOS) | Node.js 24 LTS | Tests, build, generated-project smoke |
 | Windows (GitHub-hosted Windows) | Node.js 22.13+ LTS | Tests, build, generated-project smoke |
+| Windows (GitHub-hosted Windows) | Node.js 24 LTS | Tests, build, generated-project smoke |
 
-The package engine range remains `Node.js >=22.13.0 <25` and `npm >=10.9.0`, matching `package.json`. Node.js 22 and Node.js 24 are the supported LTS majors for the current MVP. Intermediate non-LTS Node releases are not release-validation targets. These documented ranges mirror the CI matrix and must not be expanded or contracted without a policy review.
+The package engine range is `Node.js >=22.13.0 <23 || >=24.0.0 <25` and `npm >=10.9.0`, matching `package.json`. Node.js 22 (starting at 22.13.0) and Node.js 24 are the supported LTS majors for the current MVP. Node.js 23 and other non-LTS majors are not supported or release-validation targets. The CI matrix validates both supported majors, including the Node 22 minimum, and must not be expanded or contracted without a policy review.
 
 ## What the platform matrix exercises
 
@@ -37,7 +39,8 @@ StellarForge code should expose platform differences deliberately instead of hid
 - Cargo subprocesses use `cargo.exe`;
 - Stellar deployment subprocesses use `stellar.exe`;
 - path tests must use Node path APIs rather than assuming POSIX separators;
-- commands must not rely on Bash being the default shell.
+- commands must not rely on Bash being the default shell;
+- POSIX permission and ownership bits reported for files are synthetic, so config loading ignores them on every platform instead of applying platform-dependent rules or changing file permissions.
 
 ### macOS and Linux
 

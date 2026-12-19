@@ -99,6 +99,57 @@ describe('doctor result ordering', () => {
     expect(calls).toEqual(['c', 'a', 'b']);
   });
 
+  it('passes the remaining wall-clock budget to each check', () => {
+    let remainingSeen: number | undefined;
+    const check: DiagnosticCheck = {
+      id: 'budgeted',
+      label: 'Budgeted',
+      run(remainingBudgetMs) {
+        remainingSeen = remainingBudgetMs;
+        return {
+          id: 'budgeted',
+          label: 'Budgeted',
+          status: 'pass',
+          message: 'ok',
+        };
+      },
+    };
+
+    runDiagnostics([check], { totalBudgetMs: 250, now: () => 100 });
+
+    expect(remainingSeen).toBe(250);
+  });
+
+  it('does not start remaining checks after the global deadline', () => {
+    let calls = 0;
+    const check: DiagnosticCheck = {
+      id: 'unstarted',
+      label: 'Unstarted',
+      run() {
+        calls += 1;
+        return {
+          id: 'unstarted',
+          label: 'Unstarted',
+          status: 'pass',
+          message: 'ok',
+        };
+      },
+    };
+
+    const report = runDiagnostics([check, check], {
+      totalBudgetMs: 0,
+      now: () => 0,
+    });
+
+    expect(calls).toBe(0);
+    expect(report.results).toHaveLength(2);
+    expect(report.results.map((result) => result.status)).toEqual([
+      'fail',
+      'fail',
+    ]);
+    expect(report.results[0]?.message).not.toMatch(/[/\\]/);
+  });
+
   it('is not affected by the caller mutating the check list mid-run', () => {
     const checks: DiagnosticCheck[] = [];
     checks.push(

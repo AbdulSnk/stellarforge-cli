@@ -126,13 +126,16 @@ describe('dependency update smoke policy (SW-180)', () => {
     }
   });
 
-  it('declares a supported Node engine floor of 22 and ceiling before 25', () => {
+  it('declares only the supported Node 22 and 24 LTS engine ranges', () => {
     expect(packageJson.engines.node).toMatch(/>=\s*22\./);
+    expect(packageJson.engines.node).toMatch(/<\s*23/);
+    expect(packageJson.engines.node).toMatch(/>=\s*24/);
     expect(packageJson.engines.node).toMatch(/<\s*25/);
   });
 
   it('runs the quality/typecheck/lint gate and the Node 22/24 platform matrix in ci.yml', () => {
-    expect(ciWorkflow).toContain("node-version: '22.13.0'");
+    expect(ciWorkflow).toContain('node-version: ${{ env.NODE_VERSION }}');
+    expect(ciWorkflow).toMatch(/node-version:\s*\$\{\{\s*matrix\.node\s*\}\}/);
     expect(ciWorkflow).toMatch(/node:\s*'22\.13\.0'/);
     expect(ciWorkflow).toMatch(/node:\s*'24'/);
     expect(ciWorkflow).toContain('npm test');

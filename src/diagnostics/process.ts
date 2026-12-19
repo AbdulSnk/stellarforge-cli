@@ -1,8 +1,12 @@
 import { spawnSync } from 'node:child_process';
+import { buildSafeChildEnvironment } from '../dev/environment.js';
 import { redactSecretLikeText } from '../output/redaction.js';
 
 export const DIAGNOSTIC_COMMAND_TIMEOUT_MS = 5_000;
 export const DIAGNOSTIC_KILL_SIGNAL_GRACE_MS = 1_000;
+export const DIAGNOSTIC_TOTAL_TIMEOUT_MS = 15_000;
+export const DIAGNOSTIC_RUN_TIMEOUT_MS = DIAGNOSTIC_TOTAL_TIMEOUT_MS;
+export const DIAGNOSTIC_TOTAL_BUDGET_MS = DIAGNOSTIC_TOTAL_TIMEOUT_MS;
 
 export interface CommandResult {
   readonly status: number | null;
@@ -14,18 +18,21 @@ export interface CommandResult {
 export type RunCommand = (
   executable: string,
   args: readonly string[],
+  timeoutMs?: number,
 ) => CommandResult;
 
 const RUNNER_SCRIPT = `
 const { spawn, spawnSync } = require('node:child_process');
 
-const [executable, argsJson, timeoutMsRaw] = process.argv.slice(1);
+const [executable, argsJson, timeoutMsRaw, envJson] = process.argv.slice(1);
 const args = JSON.parse(argsJson);
 const timeoutMs = Number(timeoutMsRaw);
+const env = JSON.parse(envJson);
 
 const child = spawn(executable, args, {
   shell: false,
   stdio: ['ignore', 'pipe', 'pipe'],
+  env,
 });
 
 let stdout = '';
@@ -127,7 +134,16 @@ function parseRunnerOutput(raw: string): CommandResult | undefined {
   }
 }
 
-export const runCommand: RunCommand = (executable, args) => {
+export const runCommand: RunCommand = (
+  executable,
+  args,
+  timeoutMs = DIAGNOSTIC_COMMAND_TIMEOUT_MS,
+) => {
+  const boundedTimeoutMs = Math.max(
+    1,
+    Math.min(DIAGNOSTIC_COMMAND_TIMEOUT_MS, Math.ceil(timeoutMs)),
+  );
+  const safeEnvironment = buildSafeChildEnvironment(process.env);
   const runner = spawnSync(
     process.execPath,
     [
@@ -135,12 +151,14 @@ export const runCommand: RunCommand = (executable, args) => {
       RUNNER_SCRIPT,
       executable,
       JSON.stringify([...args]),
-      String(DIAGNOSTIC_COMMAND_TIMEOUT_MS),
+      String(boundedTimeoutMs),
+      JSON.stringify(safeEnvironment),
     ],
     {
       encoding: 'utf8',
       shell: false,
-      timeout: DIAGNOSTIC_COMMAND_TIMEOUT_MS + 1_500,
+      timeout: boundedTimeoutMs + 1_500,
+      env: safeEnvironment,
     },
   );
 
@@ -156,9 +174,7 @@ export const runCommand: RunCommand = (executable, args) => {
         stdout: runner.stdout ?? '',
         stderr: runner.stderr ?? '',
         error: Object.assign(
-          new Error(
-            `Command timed out after ${DIAGNOSTIC_COMMAND_TIMEOUT_MS}ms`,
-          ),
+          new Error(`Command timed out after ${boundedTimeoutMs}ms`),
           { code: 'ETIMEDOUT' },
         ),
       };
@@ -199,9 +215,10 @@ export function formatDiagnosticCommand(
   executable: string,
   args: readonly string[],
 ): string {
-  return [redactSecretLikeText(executable), ...redactDiagnosticCommandArgs(args)].join(
-    ' ',
-  );
+  return [
+    redactSecretLikeText(executable),
+    ...redactDiagnosticCommandArgs(args),
+  ].join(' ');
 }
 
 /**

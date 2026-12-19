@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { formatDiagnosticCommand, redactDiagnosticCommandArgs } from '../src/diagnostics/process.js';
+import {
+  formatDiagnosticCommand,
+  redactDiagnosticCommandArgs,
+} from '../src/diagnostics/process.js';
 import {
   REDACTED_PLACEHOLDER,
   redactSecretLikeText,
@@ -28,6 +31,32 @@ describe('secret-like text redaction', () => {
     expect(redactSecretLikeText('mnemonic=one two three')).toBe(
       `mnemonic=${REDACTED_PLACEHOLDER}`,
     );
+  });
+
+  it.each([
+    'API_KEY=super-secret',
+    'apiKey: super-secret',
+    'Authorization: Bearer super-secret',
+    'access_token=super-secret',
+    'refresh_token = super-secret',
+    'client_secret="super-secret"',
+    'signing_key: super-secret',
+  ])('redacts common API and authorization assignment %j', (line) => {
+    const redacted = redactSecretLikeText(line);
+
+    expect(redacted).toContain(REDACTED_PLACEHOLDER);
+    expect(redacted).not.toContain('super-secret');
+  });
+
+  it.each([
+    'request_id=12345',
+    'client_id=public-client',
+    'signature_id=public-signature',
+    'notsignature=not-sensitive',
+    'limit=10',
+    'status=ready',
+  ])('leaves non-secret assignment %j unchanged', (line) => {
+    expect(redactSecretLikeText(line)).toBe(line);
   });
 
   it.each([
@@ -121,5 +150,90 @@ describe('secret-like text redaction', () => {
     expect(redacted).not.toContain(TOKEN_FIXTURE);
     expect(redacted).not.toContain(':p@');
     expect(redacted).toContain(REDACTED_PLACEHOLDER);
+  });
+
+  describe('percent-encoded query keys', () => {
+    it('redacts encoded underscores in sensitive keys', () => {
+      const redacted = redactSecretLikeText(
+        `https://api.example.com?access%5Ftoken=${TOKEN_FIXTURE}`,
+      );
+
+      expect(redacted).toContain('access%5Ftoken=' + REDACTED_PLACEHOLDER);
+      expect(redacted).not.toContain(TOKEN_FIXTURE);
+    });
+
+    it('redacts encoded letters in sensitive keys', () => {
+      const redacted = redactSecretLikeText(
+        `https://api.example.com?%61pi_key=${TOKEN_FIXTURE}`,
+      );
+
+      expect(redacted).toContain('%61pi_key=' + REDACTED_PLACEHOLDER);
+      expect(redacted).not.toContain(TOKEN_FIXTURE);
+    });
+
+    it('redacts token with mixed case percent-encoding', () => {
+      const redacted = redactSecretLikeText(
+        `https://api.example.com?Token%5F=${TOKEN_FIXTURE}&foo=bar`,
+      );
+
+      expect(redacted).toContain('Token%5F=' + REDACTED_PLACEHOLDER);
+      expect(redacted).toContain('foo=bar');
+      expect(redacted).not.toContain(TOKEN_FIXTURE);
+    });
+
+    it('handles duplicate encoded sensitive keys', () => {
+      const redacted = redactSecretLikeText(
+        `https://api.example.com?access%5Ftoken=${TOKEN_FIXTURE}&access_token=another_secret`,
+      );
+
+      expect(redacted).toContain('access%5Ftoken=' + REDACTED_PLACEHOLDER);
+      expect(redacted).toContain('access_token=' + REDACTED_PLACEHOLDER);
+      expect(redacted).not.toContain(TOKEN_FIXTURE);
+      expect(redacted).not.toContain('another_secret');
+    });
+
+    it('handles malformed percent-encoding safely', () => {
+      const redacted = redactSecretLikeText(
+        `https://api.example.com?token%ZZ=${TOKEN_FIXTURE}&api%=value`,
+      );
+
+      expect(redacted).toContain(REDACTED_PLACEHOLDER);
+      expect(redacted).not.toContain(TOKEN_FIXTURE);
+    });
+
+    it('preserves non-sensitive encoded keys', () => {
+      const redacted = redactSecretLikeText(
+        `https://api.example.com?search%5Fterm=hello&filter%5Fid=123`,
+      );
+
+      expect(redacted).toContain('search%5Fterm=hello');
+      expect(redacted).toContain('filter%5Fid=123');
+    });
+
+    it('redacts all standard token key variants when percent-encoded', () => {
+      const redacted = redactSecretLikeText(
+        `https://api.example.com?` +
+          `token=${TOKEN_FIXTURE}&` +
+          `%61ccess_token=${TOKEN_FIXTURE}&` +
+          `id%5Ftoken=${TOKEN_FIXTURE}&` +
+          `refresh%5Ftoken=${TOKEN_FIXTURE}&` +
+          `%61pi_key=${TOKEN_FIXTURE}&` +
+          `%61uth=${TOKEN_FIXTURE}&` +
+          `%61uthori%7a%61tion=${TOKEN_FIXTURE}&` +
+          `signature=${TOKEN_FIXTURE}&` +
+          `keep=me`,
+      );
+
+      expect(redacted).toContain(`token=${REDACTED_PLACEHOLDER}`);
+      expect(redacted).toContain(`%61ccess_token=${REDACTED_PLACEHOLDER}`);
+      expect(redacted).toContain(`id%5Ftoken=${REDACTED_PLACEHOLDER}`);
+      expect(redacted).toContain(`refresh%5Ftoken=${REDACTED_PLACEHOLDER}`);
+      expect(redacted).toContain(`%61pi_key=${REDACTED_PLACEHOLDER}`);
+      expect(redacted).toContain(`%61uth=${REDACTED_PLACEHOLDER}`);
+      expect(redacted).toContain(`%61uthori%7a%61tion=${REDACTED_PLACEHOLDER}`);
+      expect(redacted).toContain(`signature=${REDACTED_PLACEHOLDER}`);
+      expect(redacted).toContain('keep=me');
+      expect(redacted).not.toContain(TOKEN_FIXTURE);
+    });
   });
 });

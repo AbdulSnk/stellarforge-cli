@@ -13,6 +13,13 @@ export const DIAGNOSTIC_KILL_SIGNAL_GRACE_MS = 1_000; // Documentation constant
 
 - **DIAGNOSTIC_COMMAND_TIMEOUT_MS**: Maximum time allowed for any diagnostic command to complete
 - **DIAGNOSTIC_KILL_SIGNAL_GRACE_MS**: Documented grace period for reference (Node.js handles the actual kill internally after SIGTERM)
+- **DIAGNOSTIC_TOTAL_TIMEOUT_MS**: Maximum wall-clock budget for the complete `doctor` run (15 seconds)
+
+The runner passes the remaining wall-clock budget to each registered check. A
+check that has not started by the global deadline returns a stable timeout
+result; its subprocess is not started. Started subprocesses keep their per-
+command timeout as an upper bound and receive the smaller of that timeout and
+the remaining global budget.
 
 ## Termination Sequence
 

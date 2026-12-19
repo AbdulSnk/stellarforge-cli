@@ -1,9 +1,14 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { createTestCommand } from '../src/commands/test.js';
 import type { ManagedChildProcess } from '../src/dev/orchestrator.js';
 import { SubprocessCliError } from '../src/errors/errors.js';
-import { createCapturedTerminalOutput } from './helpers/index.js';
+import {
+  createCapturedTerminalOutput,
+  withTempDirectory,
+} from './helpers/index.js';
 
 class TestChild implements ManagedChildProcess {
   readonly stdout = new PassThrough();
@@ -89,5 +94,40 @@ describe('test command', () => {
     child.exit(9);
 
     await expect(running).rejects.toBeInstanceOf(SubprocessCliError);
+  });
+
+  it('runs hybrid workflows sequentially and fails when Cargo tests fail', async () => {
+    await withTempDirectory(async (root) => {
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'hybrid-app', scripts: { test: 'vitest run' } }),
+      );
+      writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+      const spawnedLabels: string[] = [];
+      let nodeChild: TestChild | undefined;
+
+      const command = createTestCommand({
+        cwd: () => root,
+        spawnProcess(spec) {
+          spawnedLabels.push(spec.label);
+          if (spec.label === 'cargo:test') {
+            expect(nodeChild?.stdout.writableEnded).toBe(true);
+          }
+
+          const child = new TestChild();
+          if (spec.label === 'hybrid-app:test') {
+            nodeChild = child;
+          }
+          queueMicrotask(() => child.exit(spec.label === 'cargo:test' ? 5 : 0));
+          return child;
+        },
+        terminationGraceMs: 1,
+      });
+
+      await expect(command.parseAsync(['node', 'test'])).rejects.toThrow(
+        "Development process 'cargo:test' exited unexpectedly with code 5.",
+      );
+      expect(spawnedLabels).toEqual(['hybrid-app:test', 'cargo:test']);
+    });
   });
 });

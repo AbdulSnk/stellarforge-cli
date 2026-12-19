@@ -11,7 +11,7 @@ This workspace is validated against the following toolchain contract:
 - Rust 1.84.0 (minimum supported toolchain; recorded as `rust-version` in `Cargo.toml`);
 - Cargo 1.84.0 (shipped with Rust; enforced by `stellarforge doctor`);
 - Rust edition 2021;
-- `soroban-sdk` 26.x from `[workspace.dependencies]`;
+- soroban-sdk 26.x from `[workspace.dependencies]`;
 - Wasm target `wasm32v1-none`;
 - Stellar CLI >=27.1.0, the baseline checked by `stellarforge doctor`.
 

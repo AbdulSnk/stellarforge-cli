@@ -11,13 +11,17 @@ import {
   BASELINE_SECURITY_HEADERS,
   CORRELATION_ID_HEADER,
   createApiServer,
+  INITIALIZATION_TIMEOUT_MS,
   isJsonContentType,
+  MAX_INITIALIZATION_TIMEOUT_MS,
   MAX_REQUEST_BODY_BYTES,
   readJsonBody,
+  resolveInitializationTimeoutMs,
   REQUEST_ID_HEADER,
   resolveCorrelationId,
 } from '../src/server.js';
 import {
+  getPublicBindWarning,
   registerGracefulShutdown,
   SHUTDOWN_GRACE_MS,
 } from '../src/start.js';
@@ -237,7 +241,7 @@ test('health route rejects invalid paths', async () => {
 });
 
 test('health route response structure remains stable', async () => {
-  const server = createApiServer({ STELLAR_NETWORK: 'MAINNET' });
+  const server = createApiServer({ STELLAR_NETWORK: 'TESTNET' });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
 
@@ -377,13 +381,50 @@ test('readiness reports unavailable until a delayed initialization completes', a
   }
 });
 
+test('synchronous configuration failure logs once through the injected logger', () => {
+  const errors = [];
+  let initializeCalls = 0;
+
+  createApiServer(
+    { API_PORT: 'invalid-port-value' },
+    {
+      initialize: () => {
+        initializeCalls += 1;
+      },
+      logger: { error: (message) => errors.push(message) },
+    },
+  );
+
+  assert.equal(initializeCalls, 0);
+  assert.deepEqual(errors, ['Service initialization failed.']);
+});
+
+test('missing injected error logger safely falls back to console.error', () => {
+  const errors = [];
+  const originalError = globalThis.console.error;
+  globalThis.console.error = (message) => errors.push(message);
+
+  try {
+    createApiServer(
+      { API_PORT: 'invalid-port-value' },
+      { logger: { info() {} } },
+    );
+  } finally {
+    globalThis.console.error = originalError;
+  }
+
+  assert.deepEqual(errors, ['Service initialization failed.']);
+});
+
 test('readiness stays unavailable and does not expose internal error details on failure', async () => {
+  const errors = [];
   const server = createApiServer(
     { STELLAR_NETWORK: 'TESTNET' },
     {
       initialize: () =>
         Promise.reject(new Error('secret C:\\internal\\path bootstrap')),
       initializationTimeoutMs: 5000,
+      logger: { error: (message) => errors.push(message) },
     },
   );
   server.listen(0, '127.0.0.1');
@@ -396,6 +437,8 @@ test('readiness stays unavailable and does not expose internal error details on 
     // Let the initialization rejection settle.
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(errors, ['Service initialization failed.']);
 
     const ready = await globalThis.fetch(`${baseUrl}/ready`);
     assert.equal(ready.status, 503);
@@ -412,6 +455,31 @@ test('readiness stays unavailable and does not expose internal error details on 
       server.close((error) => (error ? reject(error) : resolve()));
     });
   }
+});
+
+test('timeout followed by late initialization rejection logs only one generic failure', async () => {
+  let rejectInitialization;
+  const errors = [];
+  createApiServer(
+    { STELLAR_NETWORK: 'TESTNET' },
+    {
+      initialize: () =>
+        new Promise((_resolve, reject) => {
+          rejectInitialization = reject;
+        }),
+      initializationTimeoutMs: 20,
+      logger: { error: (message) => errors.push(message) },
+    },
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(errors, ['Service initialization failed.']);
+
+  rejectInitialization(new Error('late secret initialization failure'));
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(errors, ['Service initialization failed.']);
 });
 
 test('readiness fails within the bounded initialization timeout', async () => {
@@ -503,6 +571,100 @@ test('CORS allowlist configuration is restrictive by default and validates origi
   );
 });
 
+test('CORS origin transport matrix is enforced for remote and loopback origins', async () => {
+  for (const origin of [
+    'http://app.example.com',
+    'http://localhost.example.com',
+    'http://127.0.0.1.example.com',
+  ]) {
+    assert.throws(
+      () => getConfig({ API_CORS_ALLOWED_ORIGINS: origin }),
+      /must use HTTPS unless it targets a loopback host/,
+    );
+  }
+
+  const allowedOrigins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://[::1]:5173',
+    'https://app.example.com',
+  ];
+  const server = createApiServer({
+    API_CORS_ALLOWED_ORIGINS: allowedOrigins.join(','),
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+
+    for (const origin of allowedOrigins) {
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { headers: { origin } },
+      );
+      assert.equal(response.status, 200, `${origin} should be allowed`);
+      assert.equal(
+        response.headers.get('access-control-allow-origin'),
+        origin,
+      );
+      await response.json();
+    }
+
+    const rejected = await globalThis.fetch(
+      `http://127.0.0.1:${port}/health`,
+      { headers: { origin: 'http://remote.example.com' } },
+    );
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.headers.get('access-control-allow-origin'), null);
+    await rejected.json();
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('LOCAL network descriptor exposes loopback Quickstart endpoints', async () => {
+  const server = createApiServer({ STELLAR_NETWORK: 'LOCAL' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+    const response = await globalThis.fetch(
+      `http://127.0.0.1:${port}/stellar/network`,
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      network: 'LOCAL',
+      horizonUrl: 'http://127.0.0.1:8000',
+      rpcUrl: 'http://127.0.0.1:8000/rpc',
+    });
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('public bind warnings require loopback-only defaults and do not echo host values', () => {
+  for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]']) {
+    assert.equal(getPublicBindWarning({ host }), null);
+  }
+
+  const sentinelHost = 'public-bind-secret.example';
+  const warning = getPublicBindWarning({ host: sentinelHost });
+  assert.equal(typeof warning, 'string');
+  assert.match(warning, /unauthenticated starter endpoints/);
+  assert.match(warning, /CORS is not authentication or authorization/);
+  assert.match(warning, /authentication/);
+  assert.match(warning, /rate limiting/);
+  assert.match(warning, /TLS termination/);
+  assert.match(warning, /logging review/);
+  assert.doesNotMatch(warning, new RegExp(sentinelHost));
+});
+
 test('responses carry a bounded correlation id and reuse only valid incoming ids', async () => {
   const server = createApiServer({});
   server.listen(0, '127.0.0.1');
@@ -562,7 +724,7 @@ test('malformed, oversized, and multi-value correlation ids are replaced', async
       await response.json();
     }
 
-    const headers = new Headers();
+    const headers = new globalThis.Headers();
     headers.append('x-correlation-id', 'first');
     headers.append('x-correlation-id', 'second');
     const repeated = await globalThis.fetch(
@@ -574,6 +736,150 @@ test('malformed, oversized, and multi-value correlation ids are replaced', async
       /^[0-9a-f-]{36}$/,
     );
     await repeated.json();
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('secret-like correlation ids are replaced and never reflected in headers or logs', async () => {
+  const lines = [];
+  const server = createApiServer(
+    {},
+    { logger: { info: (line) => lines.push(line) } },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+
+    // Test cases: secret-like patterns that should be replaced
+    // All must pass CORRELATION_ID_PATTERN: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$
+    const secretLikeIds = [
+      // OAuth/Bearer tokens
+      'bearer_eyjhbgcioisij',
+      'bearer_sk_test_1234',
+
+      // API keys (Stripe pattern)
+      'sk_test_51h9hkfbz3bwbyu6w',
+      'pk_live_51h9hkfbz3bwbyu6w',
+
+      // General API key patterns
+      'api_key_1234567890abc',
+      'api-secret-xyz123abc',
+
+      // OAuth flows
+      'access_token_1234567890abcd',
+      'client_secret_abcdefgh1234567',
+      'refresh_token-xyz123abc456def',
+
+      // AWS credentials
+      'aws_access_key_id_1234',
+      'aws-secret-access-key',
+
+      // GitHub tokens
+      'ghp_1234567890abcdefghijk1234567',
+      'ghs_1234567890abcdefghijk1234567',
+      'ghu_1234567890abcdefghijk1234567',
+      'gho_1234567890abcdefghijk1234567',
+
+      // Slack tokens
+      'xoxb-1234567890123-1234567890-ab',
+      'xoxp-1234567890123-1234567890-ab',
+
+      // Stellar StrKeys (truncated to fit pattern length)
+      'SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      'GBUQWP3BOUZX34ULNQG23RQ6F4BVWCI',
+      'TBGAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    ];
+
+    for (const secretId of secretLikeIds) {
+      lines.length = 0; // Clear logs
+
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { headers: { 'x-correlation-id': secretId } },
+      );
+
+      // Should be replaced with a UUID
+      const responseId = response.headers.get(CORRELATION_ID_HEADER);
+      assert.match(
+        responseId,
+        /^[0-9a-f-]{36}$/,
+        `expected UUID for secret-like ID: ${secretId}`,
+      );
+      assert.notEqual(
+        responseId,
+        secretId,
+        `secret-like ID should not be reused: ${secretId}`,
+      );
+
+      // Secret value must not appear in response headers
+      assert.doesNotMatch(
+        JSON.stringify(response.headers),
+        new RegExp(secretId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+        `secret ID should not appear in response headers: ${secretId}`,
+      );
+
+      await response.json();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Secret value must not appear in logs
+      if (lines.length > 0) {
+        assert.doesNotMatch(
+          lines[0],
+          new RegExp(secretId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+          `secret ID should not appear in logs: ${secretId}`,
+        );
+      }
+    }
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('ordinary trace ids and uuids are safely reused', async () => {
+  const ordinaryIds = [
+    'trace-123',
+    'request.abc123',
+    'span-id-456',
+    '123-456-789',
+    'client_request_xyz',
+    'trace_id_v1',
+    'd4a5c6e7-b8f9-4a2d-9e1c-7f5b3a1d8c9e', // UUID format is safe
+  ];
+
+  const server = createApiServer({});
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+
+    for (const id of ordinaryIds) {
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { headers: { 'x-correlation-id': id } },
+      );
+
+      const responseId = response.headers.get(CORRELATION_ID_HEADER);
+      assert.equal(
+        responseId,
+        id,
+        `ordinary trace ID should be reused: ${id}`,
+      );
+      assert.equal(
+        response.headers.get(REQUEST_ID_HEADER),
+        id,
+        `request ID should match correlation ID: ${id}`,
+      );
+
+      await response.json();
+    }
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -630,6 +936,47 @@ test('request logs contain only bounded transport metadata and never sensitive i
     assert.doesNotMatch(
       lines[0],
       /super-secret|hunter2|token=|password=|authorization|cookie/i,
+    );
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('request logs use route templates instead of sensitive or unknown path segments', async () => {
+  const lines = [];
+  const server = createApiServer(
+    {},
+    { logger: { info: (line) => lines.push(line) } },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+    const paths = [
+      '/health?token=query-secret#fragment-secret',
+      '/users/person@example.com',
+      '/reset/reset-token-secret',
+      '/records/550e8400-e29b-41d4-a716-446655440000',
+      '/assets/app.js',
+    ];
+
+    await rawRequest(port, paths[0]);
+    for (const path of paths.slice(1)) {
+      await globalThis.fetch(`http://127.0.0.1:${port}${path}`);
+    }
+
+    assert.equal(lines.length, paths.length);
+    const records = lines.map((line) => JSON.parse(line));
+    assert.deepEqual(
+      records.map((record) => record.path),
+      ['/health', '<unmatched>', '<unmatched>', '<unmatched>', '<unmatched>'],
+    );
+    assert.doesNotMatch(
+      lines.join('\n'),
+      /query-secret|fragment-secret|person@example\.com|reset-token-secret|550e8400|app\.js/,
     );
   } finally {
     await new Promise((resolve, reject) => {
@@ -793,57 +1140,62 @@ test('preflight exposes only intended CORS methods and headers', async () => {
   }
 });
 
-test('JSON body validation rejects unsupported media types, malformed JSON, and oversized payloads', async () => {
-  const server = createApiServer({}, { maxBodyBytes: 128 });
+test('unsupported methods reject bodies before parsing', async () => {
+  const server = createApiServer({});
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
 
   try {
     const { port } = server.address();
     const secret = 'payload-secret-abc123';
-
-    const unsupported = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
+    const cases = [
+      { 'content-type': 'text/plain', body: secret },
       {
-        method: 'POST',
-        headers: { 'content-type': 'text/plain' },
-        body: secret,
-      },
-    );
-    assert.equal(unsupported.status, 415);
-    assert.deepEqual(await unsupported.json(), {
-      error: 'unsupported_media_type',
-    });
-
-    const malformed = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json; charset=utf-8' },
+        'content-type': 'application/json; charset=utf-8',
         body: `{"secret":"${secret}",`,
       },
-    );
-    assert.equal(malformed.status, 400);
-    const malformedPayload = await malformed.json();
-    assert.deepEqual(malformedPayload, { error: 'malformed_json' });
-    assert.doesNotMatch(JSON.stringify(malformedPayload), /abc123|payload-secret/);
-
-    const oversized = await globalThis.fetch(
-      `http://127.0.0.1:${port}/health`,
       {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        'content-type': 'application/json',
         body: JSON.stringify({ secret: secret.repeat(20) }),
       },
-    );
-    assert.equal(oversized.status, 413);
-    const oversizedPayload = await oversized.json();
-    assert.deepEqual(oversizedPayload, { error: 'payload_too_large' });
-    assert.doesNotMatch(JSON.stringify(oversizedPayload), /abc123|payload-secret/);
+    ];
+
+    for (const { 'content-type': contentType, body } of cases) {
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { method: 'POST', headers: { 'content-type': contentType }, body },
+      );
+      assert.equal(response.status, 404);
+      const payload = await response.json();
+      assert.deepEqual(payload, { error: 'not_found' });
+      assert.doesNotMatch(JSON.stringify(payload), /abc123|payload-secret/);
+    }
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
+  }
+});
+
+test('initialization timeout accepts only positive integer timer values', () => {
+  assert.equal(INITIALIZATION_TIMEOUT_MS, 1000);
+  assert.equal(resolveInitializationTimeoutMs(undefined), 1000);
+  assert.equal(resolveInitializationTimeoutMs(50), 50);
+  assert.equal(
+    resolveInitializationTimeoutMs(MAX_INITIALIZATION_TIMEOUT_MS),
+    MAX_INITIALIZATION_TIMEOUT_MS,
+  );
+
+  for (const invalid of [
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Infinity,
+    MAX_INITIALIZATION_TIMEOUT_MS + 1,
+    '100',
+  ]) {
+    assert.equal(resolveInitializationTimeoutMs(invalid), 1000);
   }
 });
 
@@ -900,6 +1252,105 @@ test('JSON body reader enforces byte boundaries without unbounded buffering', as
     ),
     { ok: false, status: 415, error: 'unsupported_media_type' },
   );
+});
+
+test('exported JSON body reader rejects invalid byte limits before buffering', () => {
+  const invalidLimits = [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    0,
+    -1,
+    -MAX_REQUEST_BODY_BYTES,
+    1.5,
+    64.5,
+  ];
+
+  for (const invalidLimit of invalidLimits) {
+    const request = createFakeBodyRequest({
+      'content-type': 'application/json',
+    });
+
+    // A direct caller passing an unusable limit must fail closed instead of
+    // silently accepting an unbounded body.
+    assert.throws(
+      () => readJsonBody(request, invalidLimit),
+      RangeError,
+      `expected readJsonBody to reject the limit ${String(invalidLimit)}`,
+    );
+
+    // No request data is read or buffered when the limit is rejected.
+    assert.equal(request.resumed, undefined);
+    assert.equal(request.listenerCount('data'), 0);
+    assert.equal(request.listenerCount('end'), 0);
+    assert.equal(request.listenerCount('error'), 0);
+    assert.equal(request.listenerCount('aborted'), 0);
+  }
+});
+
+test('exported JSON body reader keeps the documented default limit and honors custom limits', async () => {
+  const wrapperOverhead = Buffer.byteLength(JSON.stringify({ data: '' }));
+  const atLimitPayload = {
+    data: 'x'.repeat(MAX_REQUEST_BODY_BYTES - wrapperOverhead),
+  };
+  const atLimitSerialized = JSON.stringify(atLimitPayload);
+  assert.equal(Buffer.byteLength(atLimitSerialized), MAX_REQUEST_BODY_BYTES);
+
+  // Omitting the limit keeps the documented 64 KiB default in force.
+  const atDefaultLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'content-length': String(MAX_REQUEST_BODY_BYTES),
+  });
+  const atDefaultLimitResult = readJsonBody(atDefaultLimit);
+  atDefaultLimit.emit('data', Buffer.from(atLimitSerialized));
+  atDefaultLimit.emit('end');
+  assert.deepEqual(await atDefaultLimitResult, {
+    ok: true,
+    value: atLimitPayload,
+  });
+
+  const overDefaultLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+  });
+  const overDefaultLimitResult = readJsonBody(overDefaultLimit);
+  overDefaultLimit.emit('data', Buffer.alloc(MAX_REQUEST_BODY_BYTES + 1, 0x78));
+  overDefaultLimit.emit('end');
+  assert.deepEqual(await overDefaultLimitResult, {
+    ok: false,
+    status: 413,
+    error: 'payload_too_large',
+  });
+  assert.equal(overDefaultLimit.resumed, true);
+
+  // A valid custom positive integer limit is honored at its exact boundary.
+  const customPayload = { a: 'b' };
+  const customSerialized = JSON.stringify(customPayload);
+  const customLimit = Buffer.byteLength(customSerialized);
+
+  const atCustomLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'content-length': String(customLimit),
+  });
+  const atCustomLimitResult = readJsonBody(atCustomLimit, customLimit);
+  atCustomLimit.emit('data', Buffer.from(customSerialized));
+  atCustomLimit.emit('end');
+  assert.deepEqual(await atCustomLimitResult, {
+    ok: true,
+    value: customPayload,
+  });
+
+  const overCustomLimit = createFakeBodyRequest({
+    'content-type': 'application/json',
+  });
+  const overCustomLimitResult = readJsonBody(overCustomLimit, customLimit);
+  overCustomLimit.emit('data', Buffer.from('x'.repeat(customLimit + 1)));
+  overCustomLimit.emit('end');
+  assert.deepEqual(await overCustomLimitResult, {
+    ok: false,
+    status: 413,
+    error: 'payload_too_large',
+  });
+  assert.equal(overCustomLimit.resumed, true);
 });
 
 test('graceful shutdown stops accepting work, drains once, and is idempotent', () => {

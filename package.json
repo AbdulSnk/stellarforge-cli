@@ -9,12 +9,12 @@
     "stellarforge": "dist/cli.js"
   },
   "engines": {
-    "node": ">=22.13.0 <25",
+    "node": ">=22.13.0 <23 || >=24.0.0 <25",
     "npm": ">=10.9.0"
   },
   "scripts": {
     "audit:workflow-permissions": "node scripts/audit-workflow-permissions.mjs",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"eslint.config.js\" \"vitest.config.ts\" \"package.json\" \"tsconfig*.json\" \".prettierrc\"",
