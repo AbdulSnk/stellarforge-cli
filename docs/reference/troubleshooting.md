@@ -48,7 +48,7 @@ To put the `stellarforge` command on your path from the checkout, follow [Local 
 
 If `npm ci`, the build, or the tests fail, check:
 
-- Node.js is `>=22.13.0 <25` and npm is `>=10.9.0` (`node --version` and `npm --version`);
+- Node.js is `>=22.13.0 <23` or `>=24.0.0 <25` and npm is `>=10.9.0` (`node --version` and `npm --version`);
 - you used `npm ci` and not another package manager, because the repository commits `package-lock.json`;
 - the full validation set from [Contributor setup](../guides/installation.md#contributor-setup) passes: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, and `npm run build`.
 
@@ -130,7 +130,7 @@ A supported test project must have either:
 
 Node.js projects are run through `npm run test`; Cargo projects are run through `cargo test`.
 
-A failing project test is preserved as a subprocess failure instead of being converted to success. If npm or its launcher is missing or cannot be executed, the error identifies that prerequisite and references the supported `Node.js >=22.13.0 <25` and `npm >=10.9.0` ranges; it does not include environment values. Install a supported runtime and rerun `stellarforge doctor` before retrying.
+A failing project test is preserved as a subprocess failure instead of being converted to success. If npm or its launcher is missing or cannot be executed, the error identifies that prerequisite and references the supported `Node.js >=22.13.0 <23 || >=24.0.0 <25` and `npm >=10.9.0` ranges; it does not include environment values. Install a supported runtime and rerun `stellarforge doctor` before retrying.
 
 Generated project tests have a bounded default wall-clock timeout (5 minutes). If the test process hangs, StellarForge terminates the child process tree (graceful signal, then forced termination after the grace period) and exits with code `3` and a timeout-specific message. This timeout applies to `stellarforge test` only; `stellarforge dev` is unaffected.
 

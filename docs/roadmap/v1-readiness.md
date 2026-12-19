@@ -50,7 +50,7 @@ Any unresolved security vulnerability affecting the release candidate blocks v1.
 
 Supported runtime contract:
 
-- Node.js: `>=22.13.0 <25`
+- Node.js: `>=22.13.0 <23 || >=24.0.0 <25` (Node 22 and 24 LTS majors)
 - npm: `>=10.9.0`
 - supported Node majors: 22 and 24
 - operating systems exercised by CI: Linux, macOS, Windows

@@ -6,9 +6,9 @@ import { repositoryRoot } from './helpers/index.js';
 const CLI_PACKAGE_NAME = '@diginodes/stellarforge-cli';
 
 // Documented support matrix (docs/guides/installation.md,
-// docs/reference/platform-support.md). The CLI ships a bounded range; generated
-// Node projects only pin the floor, which must stay inside that range.
-const CLI_NODE_ENGINE = '>=22.13.0 <25';
+// docs/reference/platform-support.md). The CLI supports the Node 22 and 24 LTS
+// majors; generated Node projects declare their own independent minimum.
+const CLI_NODE_ENGINE = '>=22.13.0 <23 || >=24.0.0 <25';
 const TEMPLATE_NODE_ENGINE = '>=22.13.0';
 
 // Templates that ship a package.json. smart-contract is Rust-only and has no
@@ -121,9 +121,9 @@ describe('package metadata policy', () => {
       expect(manifest.license).toBeUndefined();
     });
 
-    it('pins the documented engine floor inside the CLI range', () => {
+    it('declares its independent documented engine floor', () => {
       expect(manifest.engines).toEqual({ node: TEMPLATE_NODE_ENGINE });
-      expect(CLI_NODE_ENGINE).toContain(TEMPLATE_NODE_ENGINE);
+      expect(CLI_NODE_ENGINE).toContain('>=22.13.0 <23');
     });
 
     it('declares only scripts that resolve to bundled template files', () => {

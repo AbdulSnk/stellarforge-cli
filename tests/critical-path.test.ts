@@ -455,7 +455,9 @@ describe('critical path: supported platform contract', () => {
       type?: string;
     };
 
-    expect(packageJson.engines?.node).toBe('>=22.13.0 <25');
+    expect(packageJson.engines?.node).toBe(
+      '>=22.13.0 <23 || >=24.0.0 <25',
+    );
     expect(packageJson.engines?.npm).toBe('>=10.9.0');
     expect(packageJson.bin?.stellarforge).toBe('dist/cli.js');
     expect(packageJson.type).toBe('module');
@@ -468,7 +470,9 @@ describe('critical path: supported platform contract', () => {
       'platform-support.md',
     );
 
-    expect(platformSupport).toContain('Node.js >=22.13.0 <25');
+    expect(platformSupport).toContain(
+      'Node.js >=22.13.0 <23 || >=24.0.0 <25',
+    );
     for (const platform of [
       'Linux (GitHub-hosted Ubuntu)',
       'macOS (GitHub-hosted macOS)',
