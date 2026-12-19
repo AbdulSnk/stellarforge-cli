@@ -32,7 +32,7 @@ function readEnv(env) {
   if (env === undefined) {
     return {};
   }
-  if (!isPlainObject(env)) {
+  if (env !== globalThis.process?.env && !isPlainObject(env)) {
     throw new TypeError('Network configuration must be provided as a plain object.');
   }
   return env;

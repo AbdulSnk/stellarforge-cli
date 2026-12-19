@@ -176,6 +176,28 @@ export function validateBackendConfig(config) {
   return config;
 }
 
+function isLoopbackHost(value) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+
+  return new Set(['localhost', '127.0.0.1', '::1', '[::1]']).has(
+    value.trim().toLowerCase(),
+  );
+}
+
+export function getPublicBindWarning(config) {
+  if (isLoopbackHost(config?.host)) {
+    return null;
+  }
+
+  return (
+    'Warning: binding the Full Stack backend beyond loopback exposes unauthenticated starter endpoints. ' +
+    'CORS is not authentication or authorization and does not protect direct API clients. ' +
+    'Before public deployment, add authentication, rate limiting, TLS termination, and a logging review.'
+  );
+}
+
 export function getBackendConfig(env = globalThis.process.env) {
   return {
     host: parseHost(env.BACKEND_HOST),

@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_TIMER_DELAY_MS,
+  createEnvironmentValueRedactor,
   superviseDevProcesses,
   type DevSignalSource,
   type ManagedChildProcess,
