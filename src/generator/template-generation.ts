@@ -27,6 +27,8 @@ import type {
 } from './types.js';
 import {
   collectTemplateSourceTree,
+  MAX_TEMPLATE_DEPTH,
+  MAX_TEMPLATE_ENTRIES,
   resolveGeneratedFileMode,
 } from './template-sources.js';
 
@@ -148,8 +150,9 @@ function assertNotCancelled(isCancelled?: () => boolean): void {
 function measureTemplateTree(templateRoot: string): TemplateBudget {
   let fileCount = 0;
   let totalBytes = 0;
+  let entryCount = 0;
 
-  const measure = (relativeDirectory: string): void => {
+  const measure = (relativeDirectory: string, depth: number): void => {
     const sourceDirectory = resolve(templateRoot, relativeDirectory);
     const entries = readdirSync(sourceDirectory, { withFileTypes: true }).sort(
       (a, b) => {
@@ -179,8 +182,24 @@ function measureTemplateTree(templateRoot: string): TemplateBudget {
         );
       }
 
+      // Every entry — including empty directories — counts toward the
+      // total-entry budget, checked before recursing or measuring further.
+      entryCount += 1;
+
+      if (entryCount > MAX_TEMPLATE_ENTRIES) {
+        throw new ValidationCliError(
+          `Template exceeds the ${MAX_TEMPLATE_ENTRIES}-entry generation limit.`,
+        );
+      }
+
       if (stats.isDirectory()) {
-        measure(relativePath);
+        if (depth + 1 > MAX_TEMPLATE_DEPTH) {
+          throw new ValidationCliError(
+            `Template exceeds the ${MAX_TEMPLATE_DEPTH}-level directory depth limit.`,
+          );
+        }
+
+        measure(relativePath, depth + 1);
         continue;
       }
 
@@ -213,7 +232,7 @@ function measureTemplateTree(templateRoot: string): TemplateBudget {
     }
   };
 
-  measure('.');
+  measure('.', 0);
 
   return { fileCount, totalBytes };
 }
@@ -241,6 +260,8 @@ function visitTemplateTree(
   ) => void,
   visitDirectory: (relativePath: string) => void,
   isCancelled?: () => boolean,
+  depth = 0,
+  entryCounter: { count: number } = { count: 0 },
 ): void {
   assertNotCancelled(isCancelled);
   const sourceDirectory = resolve(templateRoot, relativeDirectory);
@@ -255,6 +276,16 @@ function visitTemplateTree(
   for (const entry of entries) {
     assertNotCancelled(isCancelled);
     assertSafeEntryName(entry.name);
+
+    // Every entry — including empty directories — counts toward the
+    // total-entry budget, matching the pre-flight measurement in
+    // measureTemplateTree() and the earliest check in collectTemplateSourceTree().
+    entryCounter.count += 1;
+    if (entryCounter.count > MAX_TEMPLATE_ENTRIES) {
+      throw new ValidationCliError(
+        `Template exceeds the ${MAX_TEMPLATE_ENTRIES}-entry generation limit.`,
+      );
+    }
 
     const destinationName = DOTFILE_REMAP[entry.name] ?? entry.name;
     const relativePath = join(relativeDirectory, entry.name);
@@ -276,6 +307,12 @@ function visitTemplateTree(
     }
 
     if (sourceStat.isDirectory()) {
+      if (depth + 1 > MAX_TEMPLATE_DEPTH) {
+        throw new ValidationCliError(
+          `Template exceeds the ${MAX_TEMPLATE_DEPTH}-level directory depth limit.`,
+        );
+      }
+
       visitDirectory(relativePath);
       visitTemplateTree(
         templateRoot,
@@ -284,6 +321,8 @@ function visitTemplateTree(
         visitFile,
         visitDirectory,
         isCancelled,
+        depth + 1,
+        entryCounter,
       );
       continue;
     }
