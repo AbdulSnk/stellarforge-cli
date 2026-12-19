@@ -35,7 +35,18 @@ const REDACTED_ASSIGNMENT_MARKER = '\ue000';
  */
 function redactUrlQuery(query: string): string {
   return query.replace(/([^?&#=]+)=([^&#]*)/g, (match, key) => {
+
+    let decodedKey = key;
+    try {
+      decodedKey = decodeURIComponent(String(key));
+    } catch {
+      // If decoding fails, use the original key; malformed encoding won't match TOKEN_QUERY_KEY
+    }
+
+    if (!TOKEN_QUERY_KEY.test(decodedKey)) {
+
     if (!TOKEN_QUERY_KEY.test(String(key))) {
+
       return match;
     }
 
