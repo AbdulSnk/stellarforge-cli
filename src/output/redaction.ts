@@ -2,11 +2,13 @@ export const REDACTED_PLACEHOLDER = '[REDACTED]';
 
 const STELLAR_SECRET_STRKEY = /\bS[A-Z2-7]{55}\b/g;
 // GitHub personal access tokens (classic ghp_... and fine-grained github_pat_...).
-const GITHUB_TOKEN = /\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82,})\b/g;
+const GITHUB_TOKEN =
+  /\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82,})\b/g;
 // Slack tokens (bot/xoxo- and legacy xoxp-/xoxb- prefixes).
 const SLACK_TOKEN = /\b(?:xox[bap]-[A-Za-z0-9-]+\b)/g;
 // JWT access/ID tokens (three base64url segments separated by dots).
-const JWT_TOKEN = /\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+const JWT_TOKEN =
+  /\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 // Common cloud/API secret prefixes (bounded by length and prefix to avoid
 // over-redacting ordinary identifiers).
 const CLOUD_API_KEY =
@@ -35,7 +37,6 @@ const REDACTED_ASSIGNMENT_MARKER = '\ue000';
  */
 function redactUrlQuery(query: string): string {
   return query.replace(/([^?&#=]+)=([^&#]*)/g, (match, key) => {
-
     let decodedKey = key;
     try {
       decodedKey = decodeURIComponent(String(key));
@@ -44,9 +45,6 @@ function redactUrlQuery(query: string): string {
     }
 
     if (!TOKEN_QUERY_KEY.test(decodedKey)) {
-
-    if (!TOKEN_QUERY_KEY.test(String(key))) {
-
       return match;
     }
 

@@ -3,6 +3,7 @@ import { join, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { superviseDevProcesses } from '../src/dev/orchestrator.js';
 import { ValidationCliError } from '../src/errors/errors.js';
+import { createDevCommand } from '../src/commands/dev.js';
 import { createNpmInvocation } from '../src/process/npm.js';
 import {
   MAX_PACKAGE_JSON_BYTES,
@@ -21,9 +22,7 @@ import { MockChildProcess } from './helpers/mock-child-process.js';
 
 function packageJsonWithBytes(bytes: readonly number[]): Buffer {
   return Buffer.concat([
-    Buffer.from(
-      '{"name":"demo","scripts":{"dev":"node dev.js"},"note":"',
-    ),
+    Buffer.from('{"name":"demo","scripts":{"dev":"node dev.js"},"note":"'),
     Buffer.from(bytes),
     Buffer.from('"}'),
   ]);
@@ -537,20 +536,26 @@ describe('project discovery filesystem boundaries', () => {
     withTempDirectory((root) => {
       const nested = join(root, 'nested');
       mkdirSync(nested);
-      
+
       // Create .git at root
       mkdirSync(join(root, '.git'));
-      
+
       // Create package.json at root
       writeFileSync(
         join(root, 'package.json'),
-        JSON.stringify({ name: 'root-project', scripts: { dev: 'node dev.js' } }),
+        JSON.stringify({
+          name: 'root-project',
+          scripts: { dev: 'node dev.js' },
+        }),
       );
 
       // Create package.json in nested to verify boundary takes precedence
       writeFileSync(
         join(nested, 'package.json'),
-        JSON.stringify({ name: 'nested-project', scripts: { dev: 'node dev.js' } }),
+        JSON.stringify({
+          name: 'nested-project',
+          scripts: { dev: 'node dev.js' },
+        }),
       );
 
       // Starting from nested should find root due to .git boundary at root
@@ -562,20 +567,26 @@ describe('project discovery filesystem boundaries', () => {
     withTempDirectory((root) => {
       const nested = join(root, 'nested');
       mkdirSync(nested);
-      
+
       // Create .stellarforge.json at root
       writeFileSync(join(root, '.stellarforge.json'), '{}');
-      
+
       // Create package.json at root
       writeFileSync(
         join(root, 'package.json'),
-        JSON.stringify({ name: 'root-project', scripts: { dev: 'node dev.js' } }),
+        JSON.stringify({
+          name: 'root-project',
+          scripts: { dev: 'node dev.js' },
+        }),
       );
 
       // Create package.json in nested to verify boundary takes precedence
       writeFileSync(
         join(nested, 'package.json'),
-        JSON.stringify({ name: 'nested-project', scripts: { dev: 'node dev.js' } }),
+        JSON.stringify({
+          name: 'nested-project',
+          scripts: { dev: 'node dev.js' },
+        }),
       );
 
       // Starting from nested should find root due to .stellarforge.json boundary at root
@@ -583,4 +594,3 @@ describe('project discovery filesystem boundaries', () => {
       expect(plan[0]?.label).toBe('root-project');
     }));
 });
-

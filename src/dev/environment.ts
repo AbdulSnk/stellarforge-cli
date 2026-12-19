@@ -145,16 +145,17 @@ export function collectEnvironmentRedactionPlan(
     // redaction so a child printing a password or token alone is covered.
     if (isSafeEnvironmentKey(key)) {
       for (const component of urlCredentialComponents(value)) {
-        values.add(component);
+        byValue.set(component, {
+          value: component,
+          credential: true,
+          bytes: Buffer.byteLength(component, 'utf8'),
+        });
       }
       continue;
     }
 
     const credential = isCredentialEnvironmentKey(key);
-    if (
-      !credential &&
-      value.length < MIN_GENERIC_REDACTION_VALUE_LENGTH
-    ) {
+    if (!credential && value.length < MIN_GENERIC_REDACTION_VALUE_LENGTH) {
       continue;
     }
 
@@ -236,5 +237,4 @@ function urlCredentialComponents(value: string): string[] {
   }
 
   return components;
-}
 }
