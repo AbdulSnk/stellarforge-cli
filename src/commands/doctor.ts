@@ -16,6 +16,7 @@ import type {
 } from '../diagnostics/types.js';
 import { EXIT_CODES } from '../errors/errors.js';
 import { TerminalOutput } from '../output/terminal.js';
+import { redactSecretLikeText } from '../output/redaction.js';
 
 export interface DoctorCommandOptions {
   readonly checks?: readonly DiagnosticCheck[];
@@ -24,7 +25,9 @@ export interface DoctorCommandOptions {
 }
 
 function formatResult(result: DiagnosticResult): string {
-  return `[${result.status.toUpperCase()}] ${result.label}: ${result.message}`;
+  return redactSecretLikeText(
+    `[${result.status.toUpperCase()}] ${result.label}: ${result.message}`,
+  );
 }
 
 function formatOverallHealth(summary: DiagnosticSummary): string {
@@ -70,7 +73,7 @@ export function renderDiagnosticReport(
     output.info(formatResult(result));
 
     if (result.remediation) {
-      output.info(`  Remediation: ${result.remediation}`);
+      output.info(`  Remediation: ${redactSecretLikeText(result.remediation)}`);
     }
   }
 
