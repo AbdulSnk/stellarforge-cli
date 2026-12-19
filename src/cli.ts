@@ -2,6 +2,8 @@
 
 import {
   CANCELLATION_EXIT_CODE,
+  CANCELLATION_MESSAGE,
+  FORCED_EXIT_MESSAGE,
   isDebugEnabled,
   runWithCliErrorBoundary,
 } from './errors/index.js';
@@ -22,9 +24,21 @@ let cancellationRequested = false;
 
 function handleSignal(signal: NodeJS.Signals): void {
   if (cancellationRequested) {
-    // Second signal: forced exit. Do not swallow the signal or override
-    // OS termination semantics -- restore the default handler and re-raise.
-    process.removeListener(signal, handleSignal);
+    // Second signal: forced exit. Commands may have registered their own
+    // process-level listeners (for example the scaffolding listener in `new`),
+    // and Node would deliver a re-raised signal to those listeners instead of
+    // taking the OS default action. Drop every listener for the handled signals
+    // first so the re-raise cannot be intercepted and reliably forces exit.
+    process.removeAllListeners('SIGINT');
+    process.removeAllListeners('SIGTERM');
+
+    // Best-effort notice on stderr: the forced-exit path must never look like a
+    // successful run, but the process is about to terminate so this is not
+    // guaranteed to flush on every platform.
+    if (!process.stderr.destroyed) {
+      process.stderr.write(`\n${FORCED_EXIT_MESSAGE}\n`);
+    }
+
     process.kill(process.pid, signal);
     return;
   }
@@ -33,7 +47,7 @@ function handleSignal(signal: NodeJS.Signals): void {
 
   // Report cancellation on stderr so it is not confused with success output.
   if (!process.stderr.destroyed) {
-    process.stderr.write('\nCancelled.\n');
+    process.stderr.write(`\n${CANCELLATION_MESSAGE}\n`);
   }
 
   // Signal the running command to stop and allow cleanup to complete.

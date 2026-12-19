@@ -1,6 +1,7 @@
 export {
   CANCELLATION_EXIT_CODE,
   CANCELLATION_MESSAGE,
+  FORCED_EXIT_MESSAGE,
   CancellationCliError,
   createCancellationController,
   createCancellationHandler,
