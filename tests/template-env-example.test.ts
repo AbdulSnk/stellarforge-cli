@@ -76,7 +76,7 @@ const PLACEHOLDER_VALUE_PATTERNS: readonly RegExp[] = [
   /^https:\/\/[A-Za-z0-9.-]+\/?$/,
   /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}(?:\/.*)?$/,
   /^https:\/\/soroban-testnet\.stellar\.org$/,
-  /^(?:TESTNET|FUTURENET|MAINNET|STANDALONE)$/,
+  /^(?:TESTNET|LOCAL|FUTURENET|MAINNET|STANDALONE)$/,
   /^127\.0\.0\.1$/,
   /^\d{1,5}$/,
   /^Test SDF Network ; September 2015$/,
@@ -165,7 +165,8 @@ function collectConsumedVariables(dir: string): Set<string> {
 }
 
 function readGitignore(dir: string): string {
-  const file = join(dir, '.gitignore');
+  const dotted = join(dir, '.gitignore');
+  const file = existsSync(dotted) ? dotted : join(dir, 'gitignore');
   return existsSync(file) ? readFileSync(file, 'utf8') : '';
 }
 

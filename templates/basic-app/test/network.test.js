@@ -11,6 +11,23 @@ test('uses safe Stellar Testnet defaults', () => {
   assert.equal(config.networkPassphrase, 'Test SDF Network ; September 2015');
 });
 
+test('accepts null-prototype environment records', () => {
+  const env = Object.create(null);
+  env.STELLAR_NETWORK = 'testnet';
+
+  assert.equal(getNetworkConfig(env).network, 'testnet');
+});
+
+test('rejects non-plain configuration objects', () => {
+  const customPrototype = Object.create({ inherited: true });
+  for (const value of [new Date(), new Map(), [], customPrototype]) {
+    assert.throws(
+      () => getNetworkConfig(value),
+      /plain object/,
+    );
+  }
+});
+
 test('uses explicit network selection from STELLAR_NETWORK', () => {
   const config = getNetworkConfig({ STELLAR_NETWORK: 'testnet' });
 
@@ -72,4 +89,32 @@ test('error messages do not echo credential-bearing URLs', () => {
       return true;
     },
   );
+});
+
+
+test('uses Stellar Quickstart local defaults when STELLAR_NETWORK=LOCAL', () => {
+  const config = getNetworkConfig({ STELLAR_NETWORK: 'LOCAL' });
+
+  assert.equal(config.network, 'local');
+  assert.equal(config.horizonUrl, 'http://127.0.0.1:8000');
+  assert.equal(config.rpcUrl, 'http://127.0.0.1:8000/rpc');
+  assert.equal(config.networkPassphrase, 'Standalone Network ; February 2017');
+});
+
+test('selects passphrase by network without requiring an explicit override', () => {
+  const testnet = getNetworkConfig({ STELLAR_NETWORK: 'TESTNET' });
+  const local = getNetworkConfig({ STELLAR_NETWORK: 'LOCAL' });
+
+  assert.equal(testnet.networkPassphrase, 'Test SDF Network ; September 2015');
+  assert.equal(local.networkPassphrase, 'Standalone Network ; February 2017');
+});
+
+test('allows explicit passphrase override for custom networks', () => {
+  const config = getNetworkConfig({
+    STELLAR_NETWORK: 'LOCAL',
+    STELLAR_NETWORK_PASSPHRASE: 'My Custom Passphrase',
+  });
+
+  assert.equal(config.network, 'local');
+  assert.equal(config.networkPassphrase, 'My Custom Passphrase');
 });

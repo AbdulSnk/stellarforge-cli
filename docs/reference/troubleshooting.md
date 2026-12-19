@@ -4,18 +4,19 @@ This page covers common failures in the implemented StellarForge CLI MVP.
 
 ## Find your problem
 
-| Failure category   | Typical symptom                                                                                   | Go to                                                                                                                                                                                                                                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Install and setup  | `stellarforge` is not found, Node.js or npm is unsupported, or `npm ci` or the build fails        | [Installation or setup fails](#installation-or-setup-fails)                                                                                                                                                                                                                                    |
-| Usage              | Unknown command or option, or a missing argument                                                  | [Command or option is not recognized](#command-or-option-is-not-recognized)                                                                                                                                                                                                                    |
-| Project creation   | `stellarforge new` refuses the name, template, or destination                                     | [`stellarforge new` cannot create the project](#stellarforge-new-cannot-create-the-project) and [Project name is rejected](#project-name-is-rejected)                                                                                                                                          |
-| Environment        | `stellarforge doctor` reports a failed diagnostic                                                 | [`stellarforge doctor` reports failures](#stellarforge-doctor-reports-failures)                                                                                                                                                                                                                |
-| Local development  | No supported script, or the npm process fails                                                     | [`stellarforge dev` says no supported script exists](#stellarforge-dev-says-no-supported-script-exists)                                                                                                                                                                                        |
-| Testing            | No supported test workflow, or the project test fails                                             | [`stellarforge test` cannot find a workflow](#stellarforge-test-cannot-find-a-workflow)                                                                                                                                                                                                        |
-| Configuration      | `stellarforge.config.json` is rejected                                                            | [Configuration file is rejected](#configuration-file-is-rejected)                                                                                                                                                                                                                              |
-| Deployment         | Network or identity is missing or rejected, Mainnet or Futurenet is refused, or Stellar CLI fails | [Deployment network is required](#deployment-network-is-required), [Deployment rejects Mainnet or Futurenet](#deployment-rejects-mainnet-or-futurenet), [Deployment identity is rejected](#deployment-identity-is-rejected), and [Stellar CLI deployment fails](#stellar-cli-deployment-fails) |
-| Unexpected failure | A generic error message with exit code `1` or `4`                                                 | [Unexpected or internal failure](#unexpected-or-internal-failure)                                                                                                                                                                                                                              |
-| Sensitive data     | A secret appeared in output or in a report                                                        | [Sensitive information appeared in a failure](#sensitive-information-appeared-in-a-failure)                                                                                                                                                                                                    |
+| Failure category   | Typical symptom                                                                                                                          | Go to                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Install and setup  | `stellarforge` is not found, Node.js or npm is unsupported, or `npm ci` or the build fails                                               | [Installation or setup fails](#installation-or-setup-fails)                                                                                                                                                                                                                                                                                                           |
+| Usage              | Unknown command or option, or a missing argument                                                                                         | [Command or option is not recognized](#command-or-option-is-not-recognized)                                                                                                                                                                                                                                                                                           |
+| Project creation   | `stellarforge new` refuses the name, template, or destination                                                                            | [`stellarforge new` cannot create the project](#stellarforge-new-cannot-create-the-project) and [Project name is rejected](#project-name-is-rejected)                                                                                                                                                                                                                 |
+| Environment        | `stellarforge doctor` reports a failed diagnostic                                                                                        | [`stellarforge doctor` reports failures](#stellarforge-doctor-reports-failures)                                                                                                                                                                                                                                                                                       |
+| Local development  | No supported script, or the npm process fails                                                                                            | [`stellarforge dev` says no supported script exists](#stellarforge-dev-says-no-supported-script-exists)                                                                                                                                                                                                                                                               |
+| Testing            | No supported test workflow, or the project test fails                                                                                    | [`stellarforge test` cannot find a workflow](#stellarforge-test-cannot-find-a-workflow)                                                                                                                                                                                                                                                                               |
+| Configuration      | `stellarforge.config.json` is rejected                                                                                                   | [Configuration file is rejected](#configuration-file-is-rejected)                                                                                                                                                                                                                                                                                                     |
+| Deployment         | Network or identity is missing or rejected, Mainnet or Futurenet is refused, Wasm artifact is invalid or oversized, or Stellar CLI fails | [Deployment network is required](#deployment-network-is-required), [Deployment rejects Mainnet or Futurenet](#deployment-rejects-mainnet-or-futurenet), [Deployment identity is rejected](#deployment-identity-is-rejected), [Deployment rejects Wasm artifact](#deployment-rejects-wasm-artifact), and [Stellar CLI deployment fails](#stellar-cli-deployment-fails) |
+| Unexpected failure | A generic error message with exit code `1` or `4`                                                                                        | [Unexpected or internal failure](#unexpected-or-internal-failure)                                                                                                                                                                                                                                                                                                     |
+| Sensitive data     | A secret appeared in output or in a report                                                                                               | [Sensitive information appeared in a failure](#sensitive-information-appeared-in-a-failure)                                                                                                                                                                                                                                                                           |
+| Cancellation       | A command was interrupted and exited with code `130`                                             | [Cancelled operation](#cancelled-operation)                                                                                                                                                                                                                                                      |
 
 ### Look up by exit code
 
@@ -25,6 +26,7 @@ This page covers common failures in the implemented StellarForge CLI MVP.
 |        `3` | A subprocess failed: [`dev`](#stellarforge-dev-says-no-supported-script-exists), [`test`](#stellarforge-test-cannot-find-a-workflow), or [Stellar CLI deployment](#stellar-cli-deployment-fails)                                                                                                                                                                                                                                                                     |
 |        `5` | [`stellarforge doctor` reports failures](#stellarforge-doctor-reports-failures)                                                                                                                                                                                                                                                                                                                                                                                      |
 | `1` or `4` | [Unexpected or internal failure](#unexpected-or-internal-failure)                                                                                                                                                                                                                                                                                                                                                                                                    |
+|     `130` | [Cancelled operation](#cancelled-operation)                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Exit code meanings are defined in [Exit Codes](exit-codes.md). Related references: [Installation](../guides/installation.md), [Quick Start](../guides/quick-start.md), [Command Reference](commands.md), [Configuration](configuration.md), and [Platform Support](platform-support.md).
 
@@ -83,10 +85,13 @@ A project name must be a single new directory name. Leading and trailing whitesp
 - is empty, `.`, or `..`;
 - contains a path separator or is an absolute path;
 - contains characters other than letters, numbers, dots, underscores, and hyphens (spaces included), or does not start with a letter or number;
+- is longer than 255 characters or would make the resolved destination path longer than 259 characters;
 - ends with a dot;
 - matches a reserved Windows device name: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, or `LPT1` to `LPT9`.
 
 Reserved names are rejected case-insensitively, with or without an extension such as `con.txt`, and the same names are refused on Linux, macOS, and Windows. Similar names such as `console`, `com10`, or `demo.con` are accepted. Choose a different name and run `stellarforge new` again.
+
+The 255-character component cap follows portable filesystem component limits. The resolved destination is also capped at 259 characters to stay below the legacy Windows path limit. If the destination is too long, choose a shorter project name or run the command from a shorter working-directory path.
 
 ## `stellarforge doctor` reports failures
 
@@ -112,6 +117,8 @@ Selection follows that order, and a candidate only wins when its value is a non-
 
 If the selected npm process starts and then fails, StellarForge returns subprocess exit category `3`.
 
+You may invoke `stellarforge dev` from the project root or a nested directory. Discovery stops at the filesystem root, a `.git` boundary, or the generated `.stellarforge.json` marker, and examines at most eight parent directories. If more than one project root is found, run the command from the single generated project root; nested workspaces are not supported.
+
 See the [`dev` command reference](commands.md#stellarforge-dev).
 
 ## `stellarforge test` cannot find a workflow
@@ -123,7 +130,11 @@ A supported test project must have either:
 
 Node.js projects are run through `npm run test`; Cargo projects are run through `cargo test`.
 
-A failing project test is preserved as a subprocess failure instead of being converted to success.
+A failing project test is preserved as a subprocess failure instead of being converted to success. If npm or its launcher is missing or cannot be executed, the error identifies that prerequisite and references the supported `Node.js >=22.13.0 <25` and `npm >=10.9.0` ranges; it does not include environment values. Install a supported runtime and rerun `stellarforge doctor` before retrying.
+
+Generated project tests have a bounded default wall-clock timeout (5 minutes). If the test process hangs, StellarForge terminates the child process tree (graceful signal, then forced termination after the grace period) and exits with code `3` and a timeout-specific message. This timeout applies to `stellarforge test` only; `stellarforge dev` is unaffected.
+
+You may invoke `stellarforge test` from the project root or a nested directory. Discovery is bounded by the filesystem root, a `.git` boundary, or the generated `.stellarforge.json` marker, and examines at most eight parent directories. If more than one project root is found, run the command from the single generated project root.
 
 See the [`test` command reference](commands.md#stellarforge-test).
 
@@ -137,7 +148,9 @@ stellarforge.config.json
 
 and live at the project root.
 
-It must be a regular non-symlink file, no larger than 64 KiB, encoded as UTF-8 (a single leading UTF-8 byte-order mark is tolerated), and contain valid JSON with schema version `1`, and it must not contain duplicate object keys at any nesting level (escaped-equivalent spellings are treated as the same key).
+It must be a regular non-symlink file, no larger than 64 KiB, encoded as UTF-8 (a single leading UTF-8 byte-order mark is tolerated), and contain valid JSON with schema version `1`, and it must not contain duplicate object keys at any nesting level (escaped-equivalent spellings are treated as the same key). Symbolic links are never followed, including links that point back inside the project.
+
+If the file cannot be read, the CLI reports `Unable to inspect stellarforge.config.json.` without echoing the path or the system error. Fix access outside StellarForge: the CLI never changes permissions or ownership. Permissive POSIX modes are accepted because this file contains no secrets, and Windows does not expose meaningful POSIX permission semantics.
 
 Supported fields are only:
 
@@ -207,6 +220,17 @@ Do not pass:
 
 StellarForge delegates signing to Stellar CLI identity management.
 
+## Deployment rejects Wasm artifact
+
+The deployment preflight and resolver reject invalid build artifacts locally before any external subprocess is started:
+
+- **Missing artifact:** run `stellar contract build` to compile the contract.
+- **Empty file or directory:** the artifact at `target/wasm32v1-none/release/stellarforge-starter-contract.wasm` must be a non-empty regular file, not a directory or empty file.
+- **Unexpected file format:** the artifact must start with the canonical WebAssembly v1 header (`\0asm` magic number and version `1`). Plain text, JSON, shell scripts, or other binary formats are rejected.
+- **Oversized artifact:** the artifact exceeds the documented Soroban contract size limit of 128 KiB (131,072 bytes). Run `stellar contract optimize` to strip symbols and optimize the Wasm binary.
+- **Symlink or workspace escape:** symbolic links and paths escaping the project root are rejected for security.
+- **Stale artifact:** the artifact is older than the contract sources; recompile with `stellar contract build`.
+
 ## Stellar CLI deployment fails
 
 First run:
@@ -245,7 +269,22 @@ If it persists, collect the non-sensitive details listed in [Still blocked?](#st
 
 StellarForge errors are designed not to render raw secrets. Do not paste private keys, seed phrases, wallet seed material, access tokens, full environment dumps, or complete credential-bearing environment values into public issues.
 
+Output redaction is best-effort defense-in-depth, not a guarantee that every
+application log is sanitized. The CLI recognizes common secret formats and exact
+values from its parent environment. It does not read arbitrary project `.env`
+files or other local secret stores inside a child process. A child application
+can load a secret without that value being known to StellarForge.
+
+Generated applications should not print passwords, access or refresh tokens,
+private keys, seed phrases, signing keys, or credential-bearing URLs. Prefer
+structured logs that identify actions and non-sensitive IDs without recording
+credential values.
+
 If you believe a secret disclosure is caused by a vulnerability, follow [SECURITY.md](../../SECURITY.md) instead of opening a public issue.
+
+## Cancelled operation
+
+A command that receives an interrupt (SIGINT, or SIGBREAK where supported) stops gracefully and exits with code `130`. Cleanup runs first: `dev` stops its watcher and child processes, `test` and `deploy` wait for the in-flight subprocess, and `new` rolls back partially generated files. A second interrupt during cleanup exits immediately with the same code. Cancellation messages go to stderr and never report success. See [Exit Codes](exit-codes.md#stable-baseline).
 
 ## Still blocked?
 

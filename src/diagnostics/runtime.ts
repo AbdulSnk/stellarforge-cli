@@ -77,9 +77,9 @@ export function createNpmDiagnostic(
   return {
     id: 'npm',
     label: 'npm',
-    run(): DiagnosticResult {
+    run(remainingBudgetMs?: number): DiagnosticResult {
       const npm = createNpmInvocation(['--version']);
-      const result = execute(npm.command, npm.args);
+      const result = execute(npm.command, npm.args, remainingBudgetMs);
 
       if (classifyCommandResult(result) !== 'ok') {
         return failure(

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { clearTimeout, setTimeout } from 'node:timers';
+import { TextDecoder } from 'node:util';
 import { getConfig } from './config.js';
 import {
   createStellarBoundary,
@@ -12,10 +13,43 @@ import {
 // Upper bound for the initialization handshake; health probes stay fast and
 // local even while setup is slow, stuck, or failing.
 export const INITIALIZATION_TIMEOUT_MS = 1000;
+// Node.js timers treat delays above this maximum as an out-of-range value.
+export const MAX_INITIALIZATION_TIMEOUT_MS = 2_147_483_647;
+
+// Accept only positive integer delays in the supported timer range; other
+// values fall back to the 1,000 ms default instead of firing immediately.
+export function resolveInitializationTimeoutMs(value) {
+  return Number.isInteger(value) &&
+    value > 0 &&
+    value <= MAX_INITIALIZATION_TIMEOUT_MS
+    ? value
+    : INITIALIZATION_TIMEOUT_MS;
+}
 
 // Request bodies are bounded before buffering; rejected payloads are never
 // logged or echoed back to clients.
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
+
+// Documented maximum configurable request-body size. A caller-supplied
+// maxBodyBytes at or below this cap is honored; anything above it cannot
+// increase the effective body limit, so a mistaken or excessive override
+// cannot disable the intended memory boundary.
+export const MAX_CONFIGURABLE_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
+
+function resolveMaxBodyBytes(options) {
+  const requested = options.maxBodyBytes;
+  if (
+    typeof requested === 'number' &&
+    Number.isFinite(requested) &&
+    Number.isInteger(requested) &&
+    requested > 0
+  ) {
+    return Math.min(requested, MAX_CONFIGURABLE_REQUEST_BODY_BYTES);
+  }
+  // Zero, negative, fractional, non-finite, and non-number values fall back
+  // to the documented default.
+  return MAX_REQUEST_BODY_BYTES;
+}
 
 export const CORRELATION_ID_HEADER = 'x-correlation-id';
 export const REQUEST_ID_HEADER = 'x-request-id';
@@ -33,6 +67,7 @@ export const CORS_MAX_AGE_SECONDS = 600;
 
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const METHOD_PATTERN = /^[A-Z]{1,10}$/;
+const SAFE_LOG_PATHS = new Set(['/health', '/ready', '/stellar/network']);
 
 // Secret-like patterns that should not be reused as correlation IDs
 const SECRET_PATTERNS = [
@@ -103,7 +138,18 @@ function hasRequestBody(request) {
   return request.headers?.['transfer-encoding'] !== undefined;
 }
 
+// Reject a limit that is not a finite positive integer before any request data
+// is read. An unusable bound (NaN, Infinity, zero, negative, or fractional)
+// must fail closed rather than silently disabling the streaming size check.
+function assertValidMaxBytes(maxBytes) {
+  if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
+    throw new RangeError('maxBytes must be a finite positive integer.');
+  }
+}
+
 export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
+  assertValidMaxBytes(maxBytes);
+
   if (!isJsonContentType(request.headers?.['content-type'])) {
     request.resume?.();
     return Promise.resolve({
@@ -178,7 +224,14 @@ export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
 
       let value;
       try {
-        value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        // Strict UTF-8: invalid byte sequences (including a multi-byte
+        // sequence split across chunks) are rejected rather than replaced
+        // with U+FFRD, so malformed bytes cannot become valid JSON.
+        value = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(
+            Buffer.concat(chunks),
+          ),
+        );
       } catch {
         resolveBody({ ok: false, status: 400, error: 'malformed_json' });
         return;
@@ -217,12 +270,11 @@ function getSafeMethod(method) {
 
 function getSafePath(url) {
   if (typeof url !== 'string') {
-    return '/';
+    return '<unmatched>';
   }
 
   const path = url.split('?', 1)[0].split('#', 1)[0];
-  const bounded = path.length > 128 ? path.slice(0, 128) : path;
-  return bounded.replace(/[^\x20-\x7e]/g, '?');
+  return SAFE_LOG_PATHS.has(path) ? path : '<unmatched>';
 }
 
 function resolveCors(originHeader, allowedOrigins) {
@@ -277,29 +329,32 @@ export function createRequestHandler(
   env = globalThis.process.env,
   options = {},
 ) {
-  const initializationTimeoutMs = Number.isFinite(options.initializationTimeoutMs)
-    ? options.initializationTimeoutMs
-    : INITIALIZATION_TIMEOUT_MS;
+  const initializationTimeoutMs = resolveInitializationTimeoutMs(
+    options.initializationTimeoutMs,
+  );
   const initialize =
     typeof options.initialize === 'function'
       ? options.initialize
       : () => Promise.resolve();
   const logger = options.logger ?? globalThis.console;
-  const maxBodyBytes =
-    Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
-      ? options.maxBodyBytes
-      : MAX_REQUEST_BODY_BYTES;
+  const maxBodyBytes = resolveMaxBodyBytes(options);
 
   const state = { status: 'initializing' }; // 'initializing' | 'ready' | 'unavailable'
   let config;
   let stellar;
 
   const markUnavailable = () => {
-    if (state.status === 'initializing') {
-      state.status = 'unavailable';
+    if (state.status !== 'initializing') {
+      return;
     }
+
+    state.status = 'unavailable';
     // Never echo error details: operators get one generic, honest line.
-    globalThis.console.error('Service initialization failed.');
+    if (typeof logger.error === 'function') {
+      logger.error('Service initialization failed.');
+    } else {
+      globalThis.console?.error?.('Service initialization failed.');
+    }
   };
 
   try {
@@ -391,15 +446,10 @@ export function createRequestHandler(
       return;
     }
 
-    if (hasRequestBody(request)) {
-      const body = await readJsonBody(request, maxBodyBytes);
-
-      if (!body.ok) {
-        send(body.status, { error: body.error }, cors.headers);
-        return;
-      }
-    }
-
+    // Current routes are GET-only. Resolve the route before reading any
+    // request body so unsupported paths and methods always get 404 without
+    // parsing or buffering the payload. A future route that accepts a body
+    // must opt in to bounded parsing with readJsonBody().
     if (request.method === 'GET' && request.url === '/health') {
       // Liveness is local and O(1): process is up, nothing else is implied.
       // No configuration values, no Stellar calls, no initialization state.

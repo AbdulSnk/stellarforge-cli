@@ -24,6 +24,12 @@ export interface TerminalOutputOptions {
    * the output stream explicitly provides a positive `columns` property.
    */
   readonly columns?: number;
+  /**
+   * Whether to use ANSI color codes in output.
+   * When omitted, determined by: NO_COLOR env var (disables), TTY detection,
+   * and FORCE_COLOR env var (enables only if NO_COLOR is not set).
+   */
+  readonly useColor?: boolean;
 }
 
 export interface WrapOptions {
@@ -33,6 +39,50 @@ export interface WrapOptions {
    * Defaults to true.
    */
   readonly preserveUnbreakable?: boolean;
+}
+
+export type CommandExecutionCategory =
+  | 'diagnostics'
+  | 'scaffolding'
+  | 'development'
+  | 'testing'
+  | 'deployment'
+  | 'validation'
+  | 'root';
+
+export interface DebugSummary {
+  readonly category: CommandExecutionCategory;
+  readonly durationMs: number;
+}
+
+/**
+ * Computes elapsed duration in whole milliseconds from two monotonic
+ * nanosecond timestamps (e.g. `process.hrtime.bigint()`).
+ * Precision is bounded to 1 ms and negative deltas are clamped to 0.
+ */
+export function elapsedMonotonicMs(
+  startNs: bigint,
+  endNs: bigint = process.hrtime.bigint(),
+): number {
+  if (endNs <= startNs) {
+    return 0;
+  }
+
+  const elapsedNs = endNs - startNs;
+  return Number((elapsedNs + 500_000n) / 1_000_000n);
+}
+
+/**
+ * Formats a local-only debug summary line containing only the execution
+ * category and bounded duration. Never includes command arguments,
+ * environment values, paths, or user identifiers.
+ */
+export function formatDebugSummary(summary: DebugSummary): string {
+  const boundedMs =
+    Number.isFinite(summary.durationMs) && summary.durationMs > 0
+      ? Math.round(summary.durationMs)
+      : 0;
+  return `[debug] category=${summary.category} duration=${boundedMs}ms`;
 }
 
 const ESCAPE = 0x1b;
@@ -45,6 +95,33 @@ const BEL = 0x07;
 const BACKSLASH = 0x5c;
 const MAX_CONTROL_SEQUENCE_LENGTH = 4096;
 
+/**
+ * Determines whether ANSI color codes should be used in output based on:
+ * - NO_COLOR environment variable (disables colors)
+ * - TTY detection (enables colors if connected to terminal)
+ * - FORCE_COLOR environment variable (enables colors if NO_COLOR not set)
+ *
+ * NO_COLOR takes precedence over TTY and FORCE_COLOR, following the convention.
+ * @see https://no-color.org/
+ */
+export function shouldUseColor(
+  stream?: TextOutputStream,
+  environment: NodeJS.ProcessEnv = process.env,
+): boolean {
+  // NO_COLOR disables colors regardless of other factors
+  if (environment.NO_COLOR !== undefined && environment.NO_COLOR !== '') {
+    return false;
+  }
+
+  // FORCE_COLOR enables colors (unless NO_COLOR is set, which we checked above)
+  if (environment.FORCE_COLOR !== undefined && environment.FORCE_COLOR !== '') {
+    return true;
+  }
+
+  // TTY detection: check if connected to interactive terminal
+  return stream?.isTTY === true;
+}
+
 function isTerminalControlCharacter(code: number): boolean {
   return (
     code <= 0x08 ||
@@ -55,14 +132,16 @@ function isTerminalControlCharacter(code: number): boolean {
 
 function isBidiControlCharacter(code: number): boolean {
   return (
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069)
+    (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)
   );
 }
 
 function consumeCsiSequence(message: string, startIndex: number): number {
   let index = startIndex;
-  const limit = Math.min(message.length, startIndex + MAX_CONTROL_SEQUENCE_LENGTH);
+  const limit = Math.min(
+    message.length,
+    startIndex + MAX_CONTROL_SEQUENCE_LENGTH,
+  );
 
   while (index < limit) {
     const code = message.charCodeAt(index);
@@ -79,7 +158,10 @@ function consumeCsiSequence(message: string, startIndex: number): number {
 
 function consumeStringSequence(message: string, startIndex: number): number {
   let index = startIndex;
-  const limit = Math.min(message.length, startIndex + MAX_CONTROL_SEQUENCE_LENGTH);
+  const limit = Math.min(
+    message.length,
+    startIndex + MAX_CONTROL_SEQUENCE_LENGTH,
+  );
 
   while (index < limit) {
     const code = message.charCodeAt(index);
@@ -443,6 +525,7 @@ export function wrapTerminalText(
 export class TerminalOutput {
   readonly #streams: TerminalOutputStreams;
   readonly #columns: number | undefined;
+  readonly #useColor: boolean;
 
   constructor(
     streams: TerminalOutputStreams = {
@@ -453,6 +536,12 @@ export class TerminalOutput {
   ) {
     this.#streams = streams;
     this.#columns = options.columns;
+    this.#useColor =
+      options.useColor ??
+      shouldUseColor(
+        this.#streams.stdout,
+        typeof process !== 'undefined' ? process.env : {},
+      );
   }
 
   // Returns whether the destination stream can accept more data immediately
@@ -473,6 +562,14 @@ export class TerminalOutput {
 
   error(message: string): boolean {
     return this.#write(this.#streams.stderr, message);
+  }
+
+  debugSummary(summary: DebugSummary): boolean {
+    return this.#write(this.#streams.stderr, formatDebugSummary(summary));
+  }
+
+  get useColor(): boolean {
+    return this.#useColor;
   }
 
   onceStdoutDrained(listener: () => void): void {

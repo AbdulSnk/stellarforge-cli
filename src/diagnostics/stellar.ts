@@ -26,10 +26,14 @@ export function createStellarDiagnostic(
   return {
     id: 'stellar',
     label: 'Stellar CLI',
-    run(): DiagnosticResult {
+    run(remainingBudgetMs?: number): DiagnosticResult {
       // `stellar version --only-version` is the official machine-friendly
       // version command. It does not inspect identities, keys, or config.
-      const result = execute('stellar', ['version', '--only-version']);
+      const result = execute(
+        'stellar',
+        ['version', '--only-version'],
+        remainingBudgetMs,
+      );
 
       if (classifyCommandResult(result) !== 'ok') {
         return {

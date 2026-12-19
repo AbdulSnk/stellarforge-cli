@@ -45,6 +45,18 @@ External Tools / Stellar Network / Generated Projects
 6. **Minimal dependency surface** — new dependencies require clear value and supply-chain consideration.
 7. **Composable modules** — future commands should be added without turning bootstrap files into monoliths.
 
+## Child-Process Redaction Boundary
+
+The CLI applies pattern and known-value redaction to child-process output as
+defense-in-depth. Pattern matching covers common credential forms and exact
+parent-environment values collected by the CLI. It is not a guarantee against
+arbitrary application logs.
+
+Secrets loaded only inside a child process, such as values from a project
+`.env` file, are not automatically discovered or parsed from that file. Generated
+applications must therefore avoid logging secret values and credential-bearing
+URLs and should use structured logging that omits credentials.
+
 ## Repository Responsibilities
 
 This repository owns:
@@ -76,5 +88,7 @@ The v1.0 MVP targets `new`, `doctor`, `dev`, `test`, and Testnet `deploy`, plus 
 - ADR-0001 — Project Architecture
 - ADR-0003 — Release and Versioning Strategy
 - ADR-0004 — Security Baseline
+- ADR-0005 — Project Configuration Contract
+- ADR-0006 — Dev/Test Child-Process Environment Passthrough Contract
 - Threat Model — `docs/architecture/threat-model.md`
 - Trust Boundaries — `docs/architecture/trust-boundaries.md`

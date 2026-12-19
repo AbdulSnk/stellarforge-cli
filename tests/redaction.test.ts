@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { formatDiagnosticCommand, redactDiagnosticCommandArgs } from '../src/diagnostics/process.js';
+import {
+  formatDiagnosticCommand,
+  redactDiagnosticCommandArgs,
+} from '../src/diagnostics/process.js';
 import {
   REDACTED_PLACEHOLDER,
   redactSecretLikeText,
@@ -28,6 +31,32 @@ describe('secret-like text redaction', () => {
     expect(redactSecretLikeText('mnemonic=one two three')).toBe(
       `mnemonic=${REDACTED_PLACEHOLDER}`,
     );
+  });
+
+  it.each([
+    'API_KEY=super-secret',
+    'apiKey: super-secret',
+    'Authorization: Bearer super-secret',
+    'access_token=super-secret',
+    'refresh_token = super-secret',
+    'client_secret="super-secret"',
+    'signing_key: super-secret',
+  ])('redacts common API and authorization assignment %j', (line) => {
+    const redacted = redactSecretLikeText(line);
+
+    expect(redacted).toContain(REDACTED_PLACEHOLDER);
+    expect(redacted).not.toContain('super-secret');
+  });
+
+  it.each([
+    'request_id=12345',
+    'client_id=public-client',
+    'signature_id=public-signature',
+    'notsignature=not-sensitive',
+    'limit=10',
+    'status=ready',
+  ])('leaves non-secret assignment %j unchanged', (line) => {
+    expect(redactSecretLikeText(line)).toBe(line);
   });
 
   it.each([
@@ -123,6 +152,7 @@ describe('secret-like text redaction', () => {
     expect(redacted).toContain(REDACTED_PLACEHOLDER);
   });
 
+
   describe('percent-encoded query keys', () => {
     it('redacts encoded underscores in sensitive keys', () => {
       const redacted = redactSecretLikeText(
@@ -208,3 +238,6 @@ describe('secret-like text redaction', () => {
     });
   });
 });
+
+});
+

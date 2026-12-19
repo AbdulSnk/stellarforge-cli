@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,11 +13,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { TextDecoder } from 'node:util';
 import {
   ScaffoldingCancelledCliError,
   ValidationCliError,
 } from '../errors/errors.js';
-import { ValidationCliError } from '../errors/errors.js';
 import { resolveCliVersion } from '../version.js';
 import type {
   GenerationContext,
@@ -24,9 +25,12 @@ import type {
   ProjectGenerationPreviewFile,
   ProjectGenerationResult,
 } from './types.js';
+import {
+  collectTemplateSourceTree,
+  resolveGeneratedFileMode,
+} from './template-sources.js';
 
 const SUBSTITUTION_TOKEN = /\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g;
-
 
 // npm-packlist always excludes .gitignore files from published packages,
 // regardless of the package.json files field. Template gitignore files are
@@ -37,14 +41,12 @@ const DOTFILE_REMAP: Readonly<Record<string, string>> = {
   gitignore: '.gitignore',
 };
 
-
 /** Maximum number of files a template may contain (25× the largest bundled template). */
 export const MAX_TEMPLATE_FILE_COUNT = 256;
 /** Maximum aggregate bytes of regular files (~55× the largest bundled template). */
 export const MAX_TEMPLATE_TOTAL_BYTES = 1024 * 1024;
 /** Maximum bytes of a single template file (~46× the largest bundled template file). */
 export const MAX_TEMPLATE_FILE_BYTES = 256 * 1024;
-
 
 export interface TemplateGenerationOptions {
   readonly templateRoot: string;
@@ -113,13 +115,30 @@ function renderText(
 }
 
 function isBinary(content: Buffer): boolean {
-  return content.includes(0);
+  for (const byte of content) {
+    if (byte === 0) {
+      return true;
+    }
+    if (byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d) {
+      return true;
+    }
+  }
+
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(content);
+  } catch {
+    return true;
+  }
+
+  return false;
 }
 
 function assertNotCancelled(isCancelled?: () => boolean): void {
   if (isCancelled?.()) {
     throw new ScaffoldingCancelledCliError();
   }
+}
+
 /**
  * Measures the template tree before any file is written. Exceeding a documented
  * limit fails with a safe aggregate message that never embeds local paths or
@@ -218,6 +237,7 @@ function visitTemplateTree(
     relativePath: string,
     content: Buffer | string,
     substitutions: readonly string[],
+    mode: number,
   ) => void,
   visitDirectory: (relativePath: string) => void,
   isCancelled?: () => boolean,
@@ -240,7 +260,6 @@ function visitTemplateTree(
     const relativePath = join(relativeDirectory, entry.name);
     const destinationRelativePath = join(relativeDirectory, destinationName);
     const sourcePath = resolve(templateRoot, relativePath);
-
 
     if (!isWithin(templateRoot, sourcePath)) {
       throw new ValidationCliError(
@@ -278,12 +297,17 @@ function visitTemplateTree(
     const content = readFileSync(sourcePath);
 
     if (isBinary(content)) {
-      visitFile(destinationRelativePath, content, []);
+      visitFile(destinationRelativePath, content, [], sourceStat.mode);
       continue;
     }
 
     const rendered = renderText(content.toString('utf8'), variables);
-    visitFile(destinationRelativePath, rendered.content, rendered.substitutions);
+    visitFile(
+      destinationRelativePath,
+      rendered.content,
+      rendered.substitutions,
+      sourceStat.mode,
+    );
   }
 }
 
@@ -350,16 +374,9 @@ export function generateProjectFromTemplate(
   const destinationParent = dirname(destination);
   const root = resolve(context.input.cwd);
 
-  if (!existsSync(templateRoot) || !lstatSync(templateRoot).isDirectory()) {
-    throw new ValidationCliError('Selected template source is unavailable.');
-  }
-
-  if (lstatSync(templateRoot).isSymbolicLink()) {
-    throw new ValidationCliError(
-      'Template source must not be a symbolic link.',
-    );
-  }
-
+  // Reject unsafe source entries (symlinks, escaping real paths, and
+  // portable-path collisions) before any file is staged or written.
+  collectTemplateSourceTree(templateRoot);
   assertTemplateBudget(templateRoot);
 
   assertDestinationContainment(root, destination);
@@ -416,8 +433,10 @@ export function generateProjectFromTemplate(
     };
   }
 
-  const stagingRoot = mkdtempSync(
-    join(destinationParent, `.stellarforge-${context.input.projectName}-`),
+  const stagingRoot = realpathSync(
+    mkdtempSync(
+      join(destinationParent, `.stellarforge-${context.input.projectName}-`),
+    ),
   );
   let removedExistingDestination = false;
 
@@ -427,7 +446,7 @@ export function generateProjectFromTemplate(
       templateRoot,
       '.',
       variables,
-      (relativePath, content) => {
+      (relativePath, content, _substitutions, mode) => {
         const destinationPath = resolve(stagingRoot, relativePath);
         if (!isWithin(stagingRoot, destinationPath)) {
           throw new ValidationCliError(
@@ -436,7 +455,9 @@ export function generateProjectFromTemplate(
         }
 
         mkdirSync(dirname(destinationPath), { recursive: true });
-        writeFileSync(destinationPath, content);
+        const fileMode = resolveGeneratedFileMode(mode);
+        writeFileSync(destinationPath, content, { mode: fileMode });
+        chmodSync(destinationPath, fileMode);
       },
       (relativePath) => {
         const destinationPath = resolve(stagingRoot, relativePath);
@@ -446,7 +467,7 @@ export function generateProjectFromTemplate(
           );
         }
 
-        mkdirSync(destinationPath, { recursive: false });
+        mkdirSync(destinationPath, { recursive: true });
       },
       options.isCancelled,
     );
@@ -507,6 +528,7 @@ export function generateProjectFromTemplate(
       'utf8',
     );
 
+    assertNotCancelled(options.isCancelled);
     renameSync(stagingRoot, destination);
   } catch (error) {
     rmSync(stagingRoot, { recursive: true, force: true });

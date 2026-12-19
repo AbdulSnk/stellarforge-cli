@@ -33,12 +33,7 @@ jobs:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const READY_LIMIT = 16;
-            const FIRST_BATCH = new Set([
-              'SW-001','SW-002','SW-003','SW-004','SW-005','SW-006',
-              'SW-007','SW-008','SW-009','SW-010','SW-011','SW-012',
-              'SW-013','SW-014','SW-019','SW-020'
-            ]);
+            const READY_LIMIT = 101;
 
             const managedLabels = [
               { name: 'intake: ready', color: '0e8a16', description: 'Open for contributor claims' },
@@ -73,9 +68,35 @@ jobs:
             );
 
             function dependencies(issue) {
-              const section = (issue.body || '').split(/## Dependencies/i)[1] || '';
+              const section = (issue.body || '').split(/## Dependencies and conflict control/i)[1] || '';
               const bounded = section.split(/\n---|\n## /)[0];
-              return [...new Set(bounded.match(/SW-\d{3}/g) || [])];
+              const lines = bounded.split(/\r?\n/);
+              const found = new Set();
+
+              for (let index = 0; index < lines.length; index += 1) {
+                const declaration = lines[index].match(
+                  /^\s*(?:[-*]\s*)?(?:\*\*)?(?:Depends on|Prerequisites?|Blocked by)(?:\*\*)?\s*:?\s*(.*)$/i,
+                );
+                if (!declaration) continue;
+
+                for (const match of declaration[1].matchAll(/SW-\d{3}/g)) {
+                  found.add(match[0]);
+                }
+
+                // Accept IDs on continuation lines, including nested list items,
+                // but stop before coordination/related-work statements.
+                for (let next = index + 1; next < lines.length; next += 1) {
+                  const line = lines[next];
+                  if (!line.trim()) break;
+                  if (/^\s*(?:[-*]\s*)?(?:Related|Coordinate|Protected|No\b|Documentation|Design|This\b|Both\b|Avoid\b)/i.test(line)) break;
+                  if (/^\s*##\s/.test(line)) break;
+                  for (const match of line.matchAll(/SW-\d{3}/g)) {
+                    found.add(match[0]);
+                  }
+                }
+              }
+
+              return [...found];
             }
 
             const state = [];
@@ -89,32 +110,24 @@ jobs:
               state.push({ issue, id, unresolved });
             }
 
-            const seedReady = state.filter(({ issue, id, unresolved }) => {
+            const readyCount = state.filter(({ issue, unresolved }) => {
               const labels = new Set(issue.labels.map((label) => label.name));
-              return FIRST_BATCH.has(id) &&
-                unresolved.length === 0 &&
-                !labels.has('status: in progress');
-            }).length;
-            const nonSeedReady = state.filter(({ issue, id, unresolved }) => {
-              const labels = new Set(issue.labels.map((label) => label.name));
-              return !FIRST_BATCH.has(id) &&
-                unresolved.length === 0 &&
+              return unresolved.length === 0 &&
                 labels.has('intake: ready') &&
                 !labels.has('status: in progress');
             }).length;
 
-            let capacity = Math.max(0, READY_LIMIT - seedReady - nonSeedReady);
+            let capacity = Math.max(0, READY_LIMIT - readyCount);
 
             for (const entry of state) {
-              const { issue, id, unresolved } = entry;
+              const { issue, unresolved } = entry;
               const labels = new Set(issue.labels.map((label) => label.name));
               const inProgress = labels.has('status: in progress');
-              const shouldSeed = FIRST_BATCH.has(id);
               const mayPromote =
                 !inProgress &&
                 unresolved.length === 0 &&
                 !labels.has('intake: ready') &&
-                (shouldSeed || capacity > 0);
+                capacity > 0;
 
               const add = [];
               const remove = [];
@@ -131,7 +144,7 @@ jobs:
                   if (!labels.has('intake: ready')) add.push('intake: ready');
                   if (labels.has('intake: queued')) remove.push('intake: queued');
                   if (!inProgress && !labels.has('help wanted')) add.push('help wanted');
-                  if (!labels.has('intake: ready') && !shouldSeed) capacity -= 1;
+                  if (!labels.has('intake: ready')) capacity -= 1;
                 } else {
                   if (!labels.has('intake: queued')) add.push('intake: queued');
                   if (labels.has('help wanted')) remove.push('help wanted');

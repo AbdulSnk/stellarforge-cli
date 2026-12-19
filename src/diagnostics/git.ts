@@ -23,8 +23,8 @@ export function createGitDiagnostic(
   return {
     id: 'git',
     label: 'Git',
-    run(): DiagnosticResult {
-      const result = execute('git', ['--version']);
+    run(remainingBudgetMs?: number): DiagnosticResult {
+      const result = execute('git', ['--version'], remainingBudgetMs);
       const outcome = classifyCommandResult(result);
 
       if (outcome === 'timed-out') {

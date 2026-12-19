@@ -27,7 +27,32 @@ export function createTempDirectoryFixture(
         return;
       }
 
-      rmSync(path, { recursive: true, force: true });
+      // Windows can briefly hold generated project files after a child
+      // process exits (EBUSY/EPERM/EACCES/ENOTEMPTY). Retry instead of leaking
+      // the fixture during parallel test runs.
+      const transientCleanupCodes = new Set([
+        'EBUSY',
+        'EPERM',
+        'EACCES',
+        'ENOTEMPTY',
+      ]);
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          rmSync(path, { recursive: true, force: true });
+          break;
+        } catch (error) {
+          const code = (error as { code?: string }).code;
+          if (
+            code === undefined ||
+            !transientCleanupCodes.has(code) ||
+            attempt >= 99
+          ) {
+            throw error;
+          }
+          const waiter = new Int32Array(new SharedArrayBuffer(4));
+          Atomics.wait(waiter, 0, 0, 100);
+        }
+      }
       cleaned = true;
     },
   };

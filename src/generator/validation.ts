@@ -10,6 +10,9 @@ import type {
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const SAFE_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+export const MAX_PROJECT_NAME_LENGTH = 255;
+export const MAX_PROJECT_DESTINATION_PATH_LENGTH = 259;
+
 export interface DestinationFileSystem {
   exists(path: string): boolean;
   isDirectory(path: string): boolean;
@@ -31,6 +34,12 @@ function validateProjectName(projectName: string): string {
 
   if (normalized.length === 0) {
     throw new ValidationCliError('Project name must not be empty.');
+  }
+
+  if (normalized.length > MAX_PROJECT_NAME_LENGTH) {
+    throw new ValidationCliError(
+      `Project name must be no more than ${MAX_PROJECT_NAME_LENGTH} characters to fit portable filesystem limits.`,
+    );
   }
 
   if (normalized === '.' || normalized === '..') {
@@ -75,6 +84,13 @@ export function validateProjectInput(
 ): ValidatedProjectInput {
   const projectName = validateProjectName(input.projectName);
   const cwd = resolve(input.cwd);
+  const destination = resolve(cwd, projectName);
+
+  if (destination.length > MAX_PROJECT_DESTINATION_PATH_LENGTH) {
+    throw new ValidationCliError(
+      `Project destination path must be no more than ${MAX_PROJECT_DESTINATION_PATH_LENGTH} characters for portable filesystem support. Use a shorter project name or a shorter working-directory path.`,
+    );
+  }
 
   return {
     projectName,
