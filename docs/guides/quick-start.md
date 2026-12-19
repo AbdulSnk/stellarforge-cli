@@ -87,7 +87,13 @@ Or override configuration explicitly:
 stellarforge deploy --network testnet --source deployer
 ```
 
-The MVP deployment path is Testnet-only. Mainnet deployment is not implemented.
+Optional preflight checks (when supported by your installed CLI build):
+
+```bash
+stellarforge deploy --network testnet --source deployer --preflight
+```
+
+The MVP deployment path is Testnet-only. Mainnet deployment is not implemented. Deployment flags/behavior should match `stellarforge deploy --help` for the installed version.
 
 If deployment fails, see [network required](../reference/troubleshooting.md#deployment-network-is-required), [Mainnet or Futurenet rejection](../reference/troubleshooting.md#deployment-rejects-mainnet-or-futurenet), [identity rejected](../reference/troubleshooting.md#deployment-identity-is-rejected), or [Stellar CLI deployment fails](../reference/troubleshooting.md#stellar-cli-deployment-fails).
 
