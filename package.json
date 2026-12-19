@@ -9,7 +9,7 @@
     "stellarforge": "dist/cli.js"
   },
   "engines": {
-    "node": ">=22.13.0 <25",
+    "node": ">=22.13.0 <23 || >=24.0.0 <25",
     "npm": ">=10.9.0"
   },
   "scripts": {

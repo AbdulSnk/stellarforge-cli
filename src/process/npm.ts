@@ -6,7 +6,7 @@ export interface NpmInvocation {
 export type NpmInvocationFailure = 'executable-not-found' | 'permission-denied';
 
 const SUPPORTED_RUNTIME_REMEDIATION =
-  'Install a supported Node.js runtime (>=22.13.0 <25) and npm (>=10.9.0), then make sure npm is available on PATH.';
+  'Install a supported Node.js LTS runtime (>=22.13.0 <23 or >=24.0.0 <25) and npm (>=10.9.0), then make sure npm is available on PATH.';
 
 export function createNpmInvocation(args: readonly string[]): NpmInvocation {
   if (process.platform === 'win32') {

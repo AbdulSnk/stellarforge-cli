@@ -5,7 +5,7 @@
 > **Status:** 🚧 Implemented MVP / pre-v1 stabilization  
 > **Current source version:** 0.1.0  
 > **License:** MIT  
-> **Runtime:** TypeScript on Node.js
+> **Runtime:** TypeScript on Node.js 22.13+ LTS or Node.js 24 LTS
 
 ---
 
