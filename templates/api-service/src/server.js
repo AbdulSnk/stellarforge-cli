@@ -63,7 +63,7 @@ const SECRET_PATTERNS = [
   /^aws[_-]/i, // AWS credentials
   /^ghp_|^gho_|^ghu_|^ghs_|^ghu_/i, // GitHub tokens
   /^sl[ao]_/i, // Slack tokens (xoxb, xoxp prefixes via general pattern)
-  /^xox[bapsr]\-/i, // Slack tokens (more explicit)
+  /^xox[bapsr]-/i, // Slack tokens (more explicit)
   /^[SGT][A-Z0-9]{30,}$/, // Stellar StrKeys (account, public, test keys - typically 32-56 chars)
 ];
 
@@ -81,7 +81,6 @@ function isSafeCorrelationId(value) {
   // Reject values that are too high-entropy (more than half non-alphanumeric)
   // This catches random-looking base64 or hex strings that could be tokens
   const nonAlphanumeric = (value.match(/[._:-]/g) || []).length;
-  const alphanumeric = value.length - nonAlphanumeric;
   if (nonAlphanumeric > 0 && nonAlphanumeric / value.length > 0.5) {
     // High proportion of special chars suggests encoded data
     return false;

@@ -6,7 +6,7 @@ StellarForge CLI is the primary command-line tool for scaffolding, developing, t
 
 Before installing or running StellarForge CLI, ensure your environment meets the supported runtime requirements:
 
-- **Node.js**: `>=22.13.0 <23` or `>=24.0.0 <25` (Node.js 22.13+ LTS or Node.js 24 LTS);
+- **Node.js**: `>=22.13.0 <23 || >=24.0.0 <25` (Node.js 22.13+ LTS or Node.js 24 LTS). This is the canonical package engine range; equivalently, Node.js `>=22.13.0 <23` or `>=24.0.0 <25`;
 - **npm**: `>=10.9.0`;
 - **Supported operating systems**: Linux, macOS, and Windows.
 
@@ -136,7 +136,7 @@ Do not edit shell configuration files blindly (such as `~/.bashrc`, `~/.zshrc`, 
 
 The current runtime support contract is:
 
-- Node.js `>=22.13.0 <23` or `>=24.0.0 <25`;
+- Node.js `>=22.13.0 <23 || >=24.0.0 <25`;
 - npm `>=10.9.0`;
 - supported Node.js majors: 22 and 24;
 - Linux, macOS, and Windows are exercised by the repository CI matrix.

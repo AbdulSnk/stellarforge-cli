@@ -135,10 +135,7 @@ export function resolveGeneratedFileMode(sourceMode: number): number {
  * into, so an oversized tree (including one built entirely from empty
  * directories) fails before any further traversal, staging, or write.
  */
-function assertWithinTraversalBudget(
-  entryCount: number,
-  depth: number,
-): void {
+function assertWithinTraversalBudget(entryCount: number, depth: number): void {
   if (entryCount > MAX_TEMPLATE_ENTRIES) {
     throw new ValidationCliError(
       `Template exceeds the ${MAX_TEMPLATE_ENTRIES}-entry generation limit.`,
