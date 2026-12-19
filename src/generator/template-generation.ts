@@ -374,8 +374,8 @@ export function generateProjectFromTemplate(
   const destinationParent = dirname(destination);
   const root = resolve(context.input.cwd);
 
-  // Reject unsafe source entries (symlinks, escaping real paths, and
-  // portable-path collisions) before any file is staged or written.
+  // Reject unsafe source entries (symlinks, escaping real paths, non-portable
+  // paths, and portable-path collisions) before any file is staged or written.
   collectTemplateSourceTree(templateRoot);
   assertTemplateBudget(templateRoot);
 
