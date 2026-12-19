@@ -21,6 +21,17 @@ const EXECUTABLE_BITS = 0o111;
 const WINDOWS_RESERVED_PATH_COMPONENT =
   /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
+/**
+ * Maximum total filesystem entries (files and directories, including empty
+ * directories) a template tree may contain (~24x the largest bundled
+ * template), and maximum nesting depth (~4x the deepest bundled template).
+ * Enforced on every traversal entry point so a malformed or unexpectedly
+ * expanded bundled template cannot exhaust recursion/time/memory without
+ * tripping the existing per-file/byte budgets in template-generation.ts.
+ */
+export const MAX_TEMPLATE_ENTRIES = 512;
+export const MAX_TEMPLATE_DEPTH = 16;
+
 export interface TemplateSourceEntry {
   readonly relativePath: string;
   readonly type: 'file' | 'directory';
@@ -118,10 +129,34 @@ export function resolveGeneratedFileMode(sourceMode: number): number {
     : GENERATED_EXECUTABLE_FILE_MODE;
 }
 
+/**
+ * Rejects a template tree that exceeds the documented total-entry or
+ * nesting-depth bounds. Checked before an entry is recorded or recursed
+ * into, so an oversized tree (including one built entirely from empty
+ * directories) fails before any further traversal, staging, or write.
+ */
+function assertWithinTraversalBudget(
+  entryCount: number,
+  depth: number,
+): void {
+  if (entryCount > MAX_TEMPLATE_ENTRIES) {
+    throw new ValidationCliError(
+      `Template exceeds the ${MAX_TEMPLATE_ENTRIES}-entry generation limit.`,
+    );
+  }
+
+  if (depth > MAX_TEMPLATE_DEPTH) {
+    throw new ValidationCliError(
+      `Template exceeds the ${MAX_TEMPLATE_DEPTH}-level directory depth limit.`,
+    );
+  }
+}
+
 function collectEntries(
   root: string,
   relativeDirectory: string,
   entries: TemplateSourceEntry[],
+  depth: number,
 ): void {
   const sourceDirectory = resolve(root, relativeDirectory);
   const dirents = readdirSync(sourceDirectory, { withFileTypes: true }).sort(
@@ -165,7 +200,8 @@ function collectEntries(
         type: 'directory',
         mode: stat.mode,
       });
-      collectEntries(root, relativePath, entries);
+      assertWithinTraversalBudget(entries.length, depth + 1);
+      collectEntries(root, relativePath, entries, depth + 1);
       continue;
     }
 
@@ -180,6 +216,7 @@ function collectEntries(
       type: 'file',
       mode: stat.mode,
     });
+    assertWithinTraversalBudget(entries.length, depth);
   }
 }
 
@@ -205,7 +242,7 @@ export function collectTemplateSourceTree(
 
   const realRoot = realpathSync(root);
   const entries: TemplateSourceEntry[] = [];
-  collectEntries(realRoot, '.', entries);
+  collectEntries(realRoot, '.', entries, 0);
   assertPortableTemplatePaths(entries.map((entry) => entry.relativePath));
 
   return { root: realRoot, entries };
