@@ -21,20 +21,27 @@ The initial MVP command surface and release/security foundation are implemented.
 
 ## Installation
 
-Run on demand without modifying global state or `PATH`:
+The supported installation path today is a source checkout. Clone the repository, install dependencies, build the CLI, and run it locally:
+
+```bash
+git clone https://github.com/DigiNodes/stellarforge-cli.git
+cd stellarforge-cli
+npm ci
+npm run build
+node dist/cli.js new my-app
+```
+
+> **npm availability:** The `@diginodes/stellarforge-cli` npm namespace is reserved, but the registry currently contains only the `0.0.0` bootstrap placeholder. Do not use `npx @diginodes/stellarforge-cli` or `npm install -g @diginodes/stellarforge-cli` as a supported installation until the first approved release is published. Publication is tracked in [#88](https://github.com/DigiNodes/stellarforge-cli/issues/88).
+
+Once the first supported npm release exists, these commands will become available again:
 
 ```bash
 npx @diginodes/stellarforge-cli new my-app
-```
-
-Or install globally using npm:
-
-```bash
 npm install -g @diginodes/stellarforge-cli
 stellarforge new my-app
 ```
 
-For platform prerequisites, local source checkout setup, and global PATH troubleshooting, see the [Installation Guide](docs/guides/installation.md) and [PATH troubleshooting](docs/guides/installation.md#path-troubleshooting).
+For platform prerequisites, source-checkout setup, and future global-install PATH troubleshooting, see the [Installation Guide](docs/guides/installation.md).
 
 ---
 
@@ -223,7 +230,7 @@ stellarforge-cli/
 
 The release strategy uses Semantic Versioning and Changesets. Protected release automation, package validation, cross-platform CI, CodeQL, Dependency Review, and deterministic E2E smoke coverage are implemented.
 
-The source is currently versioned at `0.1.0`. The npm namespace bootstrap and Trusted Publisher configuration are complete, but the registry contains only the `0.0.0` bootstrap placeholder. The first supported OIDC publication remains intentionally disabled until a release is approved. Until then, use the source-checkout instructions in the [Installation Guide](docs/guides/installation.md).
+The source is currently versioned at `0.1.0`. The npm namespace bootstrap and Trusted Publisher configuration are complete, but the registry contains only the `0.0.0` bootstrap placeholder. The first supported OIDC publication remains intentionally disabled until a release is approved; track publication readiness in [#88](https://github.com/DigiNodes/stellarforge-cli/issues/88). Until then, use the source-checkout instructions above and in the [Installation Guide](docs/guides/installation.md).
 
 See [ADR-0003](docs/adr/ADR-0003-release-and-versioning-strategy.md) and the [Release Process](docs/contributing/release-process.md).
 
