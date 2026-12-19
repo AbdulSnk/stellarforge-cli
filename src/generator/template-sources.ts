@@ -18,6 +18,8 @@ export const GENERATED_EXECUTABLE_FILE_MODE = 0o755;
 export const GENERATED_DIRECTORY_MODE = 0o755;
 
 const EXECUTABLE_BITS = 0o111;
+const WINDOWS_RESERVED_PATH_COMPONENT =
+  /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
 export interface TemplateSourceEntry {
   readonly relativePath: string;
@@ -77,12 +79,26 @@ function portablePathKey(relativePath: string): string {
   return relativePath.split('\\').join('/').normalize('NFD').toLowerCase();
 }
 
+function assertPortablePathComponent(component: string): void {
+  if (
+    component.endsWith('.') ||
+    component.endsWith(' ') ||
+    WINDOWS_RESERVED_PATH_COMPONENT.test(component)
+  ) {
+    throw new ValidationCliError('Template contains a non-portable file path.');
+  }
+}
+
 export function assertPortableTemplatePaths(
   relativePaths: readonly string[],
 ): void {
   const seen = new Map<string, string>();
 
   for (const relativePath of [...new Set(relativePaths)].sort()) {
+    for (const component of relativePath.split(/[\\/]/)) {
+      assertPortablePathComponent(component);
+    }
+
     const key = portablePathKey(relativePath);
     const previous = seen.get(key);
 
