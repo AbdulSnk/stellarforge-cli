@@ -67,6 +67,7 @@ export const CORS_MAX_AGE_SECONDS = 600;
 
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const METHOD_PATTERN = /^[A-Z]{1,10}$/;
+const SAFE_LOG_PATHS = new Set(['/health', '/ready', '/stellar/network']);
 
 export const BASELINE_SECURITY_HEADERS = Object.freeze({
   'x-content-type-options': 'nosniff',
@@ -233,12 +234,11 @@ function getSafeMethod(method) {
 
 function getSafePath(url) {
   if (typeof url !== 'string') {
-    return '/';
+    return '<unmatched>';
   }
 
   const path = url.split('?', 1)[0].split('#', 1)[0];
-  const bounded = path.length > 128 ? path.slice(0, 128) : path;
-  return bounded.replace(/[^\x20-\x7e]/g, '?');
+  return SAFE_LOG_PATHS.has(path) ? path : '<unmatched>';
 }
 
 function resolveCors(originHeader, allowedOrigins) {
@@ -308,11 +308,17 @@ export function createRequestHandler(
   let stellar;
 
   const markUnavailable = () => {
-    if (state.status === 'initializing') {
-      state.status = 'unavailable';
+    if (state.status !== 'initializing') {
+      return;
     }
+
+    state.status = 'unavailable';
     // Never echo error details: operators get one generic, honest line.
-    globalThis.console.error('Service initialization failed.');
+    if (typeof logger.error === 'function') {
+      logger.error('Service initialization failed.');
+    } else {
+      globalThis.console?.error?.('Service initialization failed.');
+    }
   };
 
   try {

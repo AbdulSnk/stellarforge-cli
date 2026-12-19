@@ -24,6 +24,7 @@ test('uses safe Testnet defaults without secrets', () => {
   assert.equal(config.network, 'TESTNET');
   assert.equal(config.horizonUrl, 'https://horizon-testnet.stellar.org');
   assert.equal(config.rpcUrl, 'https://soroban-testnet.stellar.org');
+  assert.equal(config.allowCustomTestnetEndpoints, false);
   assert.equal(config.port, 3000);
 });
 
@@ -739,6 +740,81 @@ test('rejects conflicting network mode and endpoint values', () => {
       error instanceof BackendConfigurationError &&
       /non-Testnet Stellar endpoint/.test(error.message),
   );
+});
+
+test('rejects canonical Mainnet endpoints even when custom Testnet endpoints are enabled', () => {
+  for (const [name, endpoint] of [
+    [
+      'STELLAR_HORIZON_URL',
+      'https://horizon.stellar.org/accounts/private-path',
+    ],
+    ['STELLAR_RPC_URL', 'https://soroban.stellar.org/rpc/private-path'],
+  ]) {
+    for (const allowCustom of [false, true]) {
+      const config = getBackendConfig({
+        [name]: endpoint,
+        ...(allowCustom
+          ? { STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS: 'true' }
+          : {}),
+      });
+
+      assert.throws(
+        () => validateBackendConfig(config),
+        (error) => {
+          assert.ok(error instanceof BackendConfigurationError);
+          assert.match(error.message, new RegExp(name));
+          assert.doesNotMatch(error.message, /private-path|stellar\.org/);
+          return true;
+        },
+      );
+    }
+  }
+});
+
+test('rejects endpoint lookalikes without custom endpoint opt-in', () => {
+  const config = getBackendConfig({
+    STELLAR_HORIZON_URL: 'https://horizon-testnet.stellar.org.attacker.test',
+    STELLAR_RPC_URL: 'https://soroban.stellar.org.attacker.test/rpc',
+  });
+
+  assert.throws(
+    () => validateBackendConfig(config),
+    (error) =>
+      error instanceof BackendConfigurationError &&
+      /STELLAR_HORIZON_URL/.test(error.message) &&
+      /STELLAR_RPC_URL/.test(error.message),
+  );
+});
+
+test('rejects known Mainnet-labeled endpoints even when custom endpoints are enabled', () => {
+  const config = getBackendConfig({
+    STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS: 'true',
+    STELLAR_HORIZON_URL: 'https://horizon-mainnet.stellar.org',
+    STELLAR_RPC_URL: 'https://soroban-mainnet.stellar.org/rpc',
+  });
+
+  assert.throws(
+    () => validateBackendConfig(config),
+    (error) =>
+      error instanceof BackendConfigurationError &&
+      /STELLAR_HORIZON_URL/.test(error.message) &&
+      /STELLAR_RPC_URL/.test(error.message),
+  );
+});
+
+test('allows approved custom Testnet endpoints and explicit local development endpoints', () => {
+  const customConfig = getBackendConfig({
+    STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS: 'true',
+    STELLAR_HORIZON_URL: 'https://horizon.testnet.internal/api',
+    STELLAR_RPC_URL: 'https://rpc.testnet.internal/soroban',
+  });
+  assert.equal(validateBackendConfig(customConfig), customConfig);
+
+  const localConfig = getBackendConfig({
+    STELLAR_HORIZON_URL: 'http://127.0.0.1:8000',
+    STELLAR_RPC_URL: 'http://[::1]:8001',
+  });
+  assert.equal(validateBackendConfig(localConfig), localConfig);
 });
 
 test('startup validation runs before any listener is opened', () => {
