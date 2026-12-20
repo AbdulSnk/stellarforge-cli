@@ -1,8 +1,21 @@
-export { handleCliError, runWithCliErrorBoundary } from './boundary.js';
+export {
+  CANCELLATION_EXIT_CODE,
+  CANCELLATION_MESSAGE,
+  CancellationCliError,
+  createCancellationController,
+  createCancellationHandler,
+  handleCliError,
+  isDebugEnabled,
+  runWithCliErrorBoundary,
+  type CancellationController,
+  type CancellationHandler,
+  type CliErrorBoundaryOptions,
+} from './boundary.js';
 export {
   CliError,
   EXIT_CODES,
   InternalCliError,
+  ScaffoldingCancelledCliError,
   SubprocessCliError,
   ValidationCliError,
   type CliExitCode,

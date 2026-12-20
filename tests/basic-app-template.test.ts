@@ -8,6 +8,10 @@ import {
   createCapturedTerminalOutput,
   withTempDirectory,
 } from './helpers/index.js';
+import {
+  assertNoArbitraryProcessKilling,
+  assertNoAutomaticPortHopping,
+} from './helpers/port-collision.js';
 
 function runNpmScript(projectRoot: string, script: string) {
   const npm = createNpmInvocation(['run', script]);
@@ -16,6 +20,7 @@ function runNpmScript(projectRoot: string, script: string) {
     cwd: projectRoot,
     encoding: 'utf8',
     shell: false,
+    timeout: 30_000,
   });
 }
 
@@ -49,10 +54,10 @@ describe('Basic App template', () => {
         );
 
         const check = runNpmScript(projectRoot, 'check');
-        expect(check.status, check.stderr).toBe(0);
+        expect(check.status, check.stderr || check.stdout).toBe(0);
 
         const test = runNpmScript(projectRoot, 'test');
-        expect(test.status, test.stderr).toBe(0);
+        expect(test.status, test.stderr || test.stdout).toBe(0);
 
         const generatedReadme = readFileSync(
           join(projectRoot, 'README.md'),
@@ -62,7 +67,18 @@ describe('Basic App template', () => {
         expect(generatedReadme).toContain(
           'does not require or generate wallet secret keys',
         );
+        // Port-collision guidance: this template opens no listening socket.
+        expect(generatedReadme).toContain('no listening socket');
+        expect(generatedReadme).toContain('EADDRINUSE');
+        expect(generatedReadme).toContain('STELLAR_HORIZON_URL');
+        expect(generatedReadme).toContain('STELLAR_RPC_URL');
+        expect(generatedReadme).toContain('STELLAR_NETWORK_PASSPHRASE');
+        expect(generatedReadme).not.toContain('API_PORT');
+        expect(generatedReadme).not.toContain('BACKEND_PORT');
+        expect(generatedReadme).not.toContain('FRONTEND_PORT');
+        assertNoArbitraryProcessKilling(generatedReadme);
+        assertNoAutomaticPortHopping(generatedReadme);
       }),
-    15_000,
+    45_000,
   );
 });

@@ -4,10 +4,17 @@ import {
   type RunCommand,
 } from './process.js';
 import type { DiagnosticCheck, DiagnosticResult } from './types.js';
+import { parseNumericVersion } from './version.js';
 
 function parseGitVersion(output: string): string | null {
   const match = /^git version (\d+\.\d+\.\d+)/i.exec(output.trim());
-  return match?.[1] ?? null;
+  const version = match?.[1] ?? null;
+
+  if (!version || !parseNumericVersion(version)) {
+    return null;
+  }
+
+  return version;
 }
 
 export function createGitDiagnostic(
@@ -16,10 +23,22 @@ export function createGitDiagnostic(
   return {
     id: 'git',
     label: 'Git',
-    run(): DiagnosticResult {
-      const result = execute('git', ['--version']);
+    run(remainingBudgetMs?: number): DiagnosticResult {
+      const result = execute('git', ['--version'], remainingBudgetMs);
+      const outcome = classifyCommandResult(result);
 
-      if (classifyCommandResult(result) !== 'ok') {
+      if (outcome === 'timed-out') {
+        return {
+          id: 'git',
+          label: 'Git',
+          status: 'fail',
+          message: 'Git timed out while reporting its version.',
+          remediation:
+            'Check that `git --version` responds promptly and retry the diagnostic.',
+        };
+      }
+
+      if (outcome !== 'ok') {
         return {
           id: 'git',
           label: 'Git',

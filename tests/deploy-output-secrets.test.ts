@@ -45,6 +45,10 @@ async function runDeploy(
     cwd: () => '/workspace',
     output: captured.output,
     resolveConfig: (_cwd, overrides) => overrides,
+    runPreflight: () => ({
+      passed: true,
+      checks: [{ label: 'Preflight', passed: true }],
+    }),
     resolvePlan: () => [DEPLOY_SPEC],
     spawnProcess: () => child,
   });
@@ -142,6 +146,7 @@ describe('deploy stdout/stderr secret non-reflection', () => {
     const command = createDeployCommand({
       cwd: () => '/workspace',
       output: captured.output,
+      runPreflight: () => ({ passed: true, checks: [] }),
       resolveConfig: (_cwd, overrides) => overrides,
       resolvePlan: () => [DEPLOY_SPEC],
       spawnProcess: () => child,
@@ -173,6 +178,7 @@ describe('deploy stdout/stderr secret non-reflection', () => {
     const command = createDeployCommand({
       cwd: () => '/workspace',
       output: captured.output,
+      runPreflight: () => ({ passed: true, checks: [] }),
       resolveConfig: (_cwd, overrides) => overrides,
       resolvePlan: () => [DEPLOY_SPEC],
       spawnProcess: () => {

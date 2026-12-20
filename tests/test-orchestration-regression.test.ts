@@ -16,8 +16,7 @@ class TestChild implements ManagedChildProcess {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   #exitListener:
-    | ((code: number | null, signal: NodeJS.Signals | null) => void)
-    | undefined;
+    ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined;
 
   once(event: 'error', listener: (error: Error) => void): this;
   once(
@@ -44,6 +43,9 @@ class TestChild implements ManagedChildProcess {
   }
 
   exit(code: number): void {
+    // End both stdio streams so the supervisor observes the full lifecycle.
+    this.stdout.end();
+    this.stderr.end();
     this.#exitListener?.(code, null);
   }
 }
@@ -96,7 +98,7 @@ describe('unified test orchestration regression coverage', () => {
   it('rejects unsupported and malformed projects with actionable guidance', () =>
     withTempDirectory((root) => {
       expect(() => resolveTestProcessPlan(root)).toThrow(
-        'No supported StellarForge test workflow',
+        'No supported StellarForge project root was found',
       );
 
       writeFileSync(join(root, 'package.json'), '{not-json');

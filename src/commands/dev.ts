@@ -5,6 +5,10 @@ import {
 } from '../dev/orchestrator.js';
 import { resolveDevProcessPlan, type DevProcessSpec } from '../dev/project.js';
 import { TerminalOutput } from '../output/terminal.js';
+import {
+  CANCELLATION_EXIT_CODE,
+  createCancellationHandler,
+} from '../errors/boundary.js';
 
 export interface DevCommandOptions extends DevOrchestratorOptions {
   readonly cwd?: () => string;
@@ -12,17 +16,41 @@ export interface DevCommandOptions extends DevOrchestratorOptions {
 }
 
 export function createDevCommand(options: DevCommandOptions = {}): Command {
-  const cwd = options.cwd ?? process.cwd;
-  const output = options.output ?? new TerminalOutput();
-  const resolvePlan = options.resolvePlan ?? resolveDevProcessPlan;
+  const {
+    cwd = () => process.cwd(),
+    resolvePlan = resolveDevProcessPlan,
+    output = new TerminalOutput(),
+  } = options;
 
   return new Command('dev')
     .description('Start development processes for a StellarForge project.')
     .action(async () => {
-      const plan = resolvePlan(cwd());
-      output.info(
-        `Starting ${plan.length} development process${plan.length === 1 ? '' : 'es'}.`,
-      );
-      await superviseDevProcesses(plan, { ...options, output });
+      const workingDirectory = cwd();
+      const plan = resolvePlan(workingDirectory);
+      const processCount = plan.length;
+      const processLabel = processCount === 1 ? 'process' : 'processes';
+
+      const cancellation = createCancellationHandler({
+        command: 'dev',
+        output,
+      });
+
+      try {
+        output.info(`Starting ${processCount} development ${processLabel}.`);
+
+        await superviseDevProcesses(plan, {
+          ...options,
+          output,
+        });
+      } catch (error) {
+        if (cancellation.isCancelled()) {
+          cancellation.reportCancellation();
+          process.exitCode = CANCELLATION_EXIT_CODE;
+          return;
+        }
+        throw error;
+      } finally {
+        cancellation.dispose();
+      }
     });
 }

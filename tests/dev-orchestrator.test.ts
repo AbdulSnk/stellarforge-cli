@@ -1,12 +1,17 @@
 import { PassThrough } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  MAX_TIMER_DELAY_MS,
+  createEnvironmentValueRedactor,
   superviseDevProcesses,
   type DevSignalSource,
   type ManagedChildProcess,
 } from '../src/dev/orchestrator.js';
 import type { DevProcessSpec } from '../src/dev/project.js';
-import { SubprocessCliError } from '../src/errors/errors.js';
+import {
+  SubprocessCliError,
+  ValidationCliError,
+} from '../src/errors/errors.js';
 import { createCapturedTerminalOutput } from './helpers/index.js';
 
 class FakeChild implements ManagedChildProcess {
@@ -51,6 +56,16 @@ class FakeChild implements ManagedChildProcess {
   }
 
   emitExit(code: number | null, signal: NodeJS.Signals | null): void {
+    // End both stdio streams so the supervisor observes the full lifecycle.
+    this.stdout.end();
+    this.stderr.end();
+    this.#exitListener?.(code, signal);
+  }
+
+  emitExitKeepingStreamsOpen(
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ): void {
     this.#exitListener?.(code, signal);
   }
 }
@@ -86,7 +101,58 @@ const SPEC: DevProcessSpec = {
   cwd: '/workspace',
 };
 
+const INVALID_TIMER_OPTIONS = [
+  { timeoutMs: -1 },
+  { timeoutMs: 0 },
+  { timeoutMs: 1.5 },
+  { timeoutMs: Number.NaN },
+  { timeoutMs: Number.POSITIVE_INFINITY },
+  { timeoutMs: MAX_TIMER_DELAY_MS + 1 },
+  { terminationGraceMs: -1 },
+  { terminationGraceMs: 0 },
+  { terminationGraceMs: 1.5 },
+  { terminationGraceMs: Number.NaN },
+  { terminationGraceMs: Number.POSITIVE_INFINITY },
+  { terminationGraceMs: MAX_TIMER_DELAY_MS + 1 },
+];
+
 describe('development process supervisor', () => {
+  it.each(INVALID_TIMER_OPTIONS)(
+    'rejects invalid timer options before registering or spawning: %j',
+    async (invalidOptions) => {
+      const signals = new FakeSignalSource();
+      let spawnCount = 0;
+
+      await expect(
+        superviseDevProcesses([SPEC], {
+          ...invalidOptions,
+          spawnProcess: () => {
+            spawnCount += 1;
+            return new FakeChild();
+          },
+          signalSource: signals,
+        }),
+      ).rejects.toBeInstanceOf(ValidationCliError);
+
+      expect(spawnCount).toBe(0);
+      expect(signals.has('SIGINT')).toBe(false);
+      expect(signals.has('SIGTERM')).toBe(false);
+    },
+  );
+
+  it('accepts Node’s maximum timer delay and completes cleanly', async () => {
+    const child = new FakeChild();
+    const running = superviseDevProcesses([SPEC], {
+      timeoutMs: MAX_TIMER_DELAY_MS,
+      terminationGraceMs: MAX_TIMER_DELAY_MS,
+      spawnProcess: () => child,
+      signalSource: new FakeSignalSource(),
+    });
+
+    child.emitExit(0, null);
+    await expect(running).resolves.toBeUndefined();
+  });
+
   it('uses filtered environment values, prefixes output, and resolves on clean exit', async () => {
     const child = new FakeChild();
     const captured = createCapturedTerminalOutput();
@@ -172,5 +238,170 @@ describe('development process supervisor', () => {
 
     await expect(running).rejects.toThrow('exited unexpectedly with code 7');
     expect(second.killedSignals).toEqual(['SIGTERM']);
+  });
+
+  it('settles when a stream closes without emitting end and flushes once', async () => {
+    const child = new FakeChild();
+    const captured = createCapturedTerminalOutput();
+
+    const running = superviseDevProcesses([SPEC], {
+      output: captured.output,
+      spawnProcess: () => child,
+      signalSource: new FakeSignalSource(),
+    });
+
+    child.stdout.write('final partial');
+    child.emitExitKeepingStreamsOpen(0, null);
+    child.stdout.destroy();
+    child.stderr.destroy();
+
+    await running;
+
+    const occurrences =
+      captured.stdoutText().split('[api] final partial').length - 1;
+    expect(occurrences).toBe(1);
+  });
+
+  it('does not double-flush when close follows end', async () => {
+    const child = new FakeChild();
+    const captured = createCapturedTerminalOutput();
+
+    const running = superviseDevProcesses([SPEC], {
+      output: captured.output,
+      spawnProcess: () => child,
+      signalSource: new FakeSignalSource(),
+    });
+
+    child.stdout.write('done');
+    child.stdout.end();
+    child.stderr.end();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    child.emitExitKeepingStreamsOpen(0, null);
+
+    await running;
+
+    const occurrences = captured.stdoutText().split('[api] done').length - 1;
+    expect(occurrences).toBe(1);
+  });
+
+  it('does not double-fail or expose raw errors on error followed by close', async () => {
+    const child = new FakeChild();
+    let rejections = 0;
+
+    const running = superviseDevProcesses([SPEC], {
+      output: createCapturedTerminalOutput().output,
+      spawnProcess: () => child,
+      signalSource: new FakeSignalSource(),
+    });
+    running.catch(() => {
+      rejections += 1;
+    });
+
+    child.stdout.destroy(new Error('raw /secret/path failure'));
+    await expect(running).rejects.toThrow('stdout stream failed');
+    expect(rejections).toBe(1);
+  });
+
+  it('settles for a real child that closes a pipe early', async () => {
+    const captured = createCapturedTerminalOutput();
+    const running = superviseDevProcesses(
+      [
+        {
+          label: 'early-close',
+          command: process.execPath,
+          args: [
+            '-e',
+            "try { process.stdout.destroy(); } catch {} process.stderr.write('stderr done\\n'); setTimeout(() => process.exit(0), 20);",
+          ],
+          cwd: process.cwd(),
+        },
+      ],
+      { output: captured.output, signalSource: new FakeSignalSource() },
+    );
+
+    await expect(
+      Promise.race([
+        running,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('supervisor hung')), 5000),
+        ),
+      ]),
+    ).resolves.toBeUndefined();
+  });
+
+  it('redacts parent environment values within the pattern budget', async () => {
+    const child = new FakeChild();
+    const captured = createCapturedTerminalOutput();
+    const running = superviseDevProcesses([SPEC], {
+      output: captured.output,
+      environment: {
+        PATH: '/usr/bin',
+        API_TOKEN: 'credential-value-123',
+        CUSTOM_GENERIC: 'generic-output-value',
+      },
+      spawnProcess: () => child,
+      signalSource: new FakeSignalSource(),
+    });
+
+    child.stdout.write(
+      'token=credential-value-123 generic=generic-output-value\n',
+    );
+    child.emitExit(0, null);
+    await running;
+
+    expect(captured.stdoutText()).not.toContain('credential-value-123');
+    expect(captured.stdoutText()).not.toContain('generic-output-value');
+    expect(captured.stdoutText()).toContain('[REDACTED]');
+  });
+
+  it('fails closed on budget overflow and never prints raw environment values', async () => {
+    const child = new FakeChild();
+    const captured = createCapturedTerminalOutput();
+    const environment: NodeJS.ProcessEnv = {};
+    for (let index = 0; index < 400; index += 1) {
+      environment[`SERVICE_TOKEN_${index}`] =
+        `raw-secret-value-${index}-xxxxxxxx`;
+    }
+
+    const running = superviseDevProcesses([SPEC], {
+      output: captured.output,
+      environment,
+      spawnProcess: () => child,
+      signalSource: new FakeSignalSource(),
+    });
+
+    for (let index = 0; index < 200; index += 1) {
+      child.stdout.write(`raw-secret-value-${index}-xxxxxxxx\n`);
+    }
+    child.emitExit(0, null);
+    await running;
+
+    const output = captured.stdoutText();
+    expect(output).not.toContain('raw-secret-value-');
+    expect(output.split('[api] [REDACTED]').length - 1).toBe(200);
+  });
+
+  it('matches many environment values without per-pattern full-line scans', () => {
+    const values = Array.from(
+      { length: 200 },
+      (_, index) => `environment-value-${index}-xxxxxxxx`,
+    );
+    const redactor = createEnvironmentValueRedactor(values);
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+
+    try {
+      const output = redactor(
+        `prefix ${values[150]} middle ${values[20]} suffix`,
+      );
+
+      expect(output).not.toContain(values[150]!);
+      expect(output).not.toContain(values[20]!);
+      expect(output).toContain('[REDACTED]');
+      // A consolidated matcher scans the line once, rather than once per
+      // pattern through split/join passes.
+      expect(splitSpy).not.toHaveBeenCalled();
+    } finally {
+      splitSpy.mockRestore();
+    }
   });
 });

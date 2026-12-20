@@ -9,6 +9,7 @@ import { ValidationCliError } from '../src/errors/index.js';
 import {
   createCapturedTerminalOutput,
   withTempDirectory,
+  writeGeneratedWasmArtifact,
 } from './helpers/index.js';
 
 const NETWORK_REMEDIATION =
@@ -20,8 +21,7 @@ class FakeChild implements ManagedChildProcess {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   #exitListener:
-    | ((code: number | null, signal: NodeJS.Signals | null) => void)
-    | undefined;
+    ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined;
 
   once(event: 'error', listener: (error: Error) => void): this;
   once(
@@ -48,12 +48,16 @@ class FakeChild implements ManagedChildProcess {
   }
 
   exitWith(code: number): void {
+    // End both stdio streams so the supervisor observes the full lifecycle.
+    this.stdout.end();
+    this.stderr.end();
     this.#exitListener?.(code, null);
   }
 }
 
 function writeCargoWorkspace(root: string): void {
   writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+  writeGeneratedWasmArtifact(root);
 }
 
 function writeConfig(root: string, value: unknown): void {

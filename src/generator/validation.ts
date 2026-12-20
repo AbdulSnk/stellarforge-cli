@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { ValidationCliError } from '../errors/errors.js';
 import type {
   DestinationPlan,
@@ -10,10 +10,14 @@ import type {
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const SAFE_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+export const MAX_PROJECT_NAME_LENGTH = 255;
+export const MAX_PROJECT_DESTINATION_PATH_LENGTH = 259;
+
 export interface DestinationFileSystem {
   exists(path: string): boolean;
   isDirectory(path: string): boolean;
   entries(path: string): readonly string[];
+  realpath?(path: string): string;
 }
 
 const nodeFileSystem: DestinationFileSystem = {
@@ -22,6 +26,7 @@ const nodeFileSystem: DestinationFileSystem = {
     return statSync(path).isDirectory();
   },
   entries: readdirSync,
+  realpath: realpathSync,
 };
 
 function validateProjectName(projectName: string): string {
@@ -29,6 +34,12 @@ function validateProjectName(projectName: string): string {
 
   if (normalized.length === 0) {
     throw new ValidationCliError('Project name must not be empty.');
+  }
+
+  if (normalized.length > MAX_PROJECT_NAME_LENGTH) {
+    throw new ValidationCliError(
+      `Project name must be no more than ${MAX_PROJECT_NAME_LENGTH} characters to fit portable filesystem limits.`,
+    );
   }
 
   if (normalized === '.' || normalized === '..') {
@@ -73,6 +84,13 @@ export function validateProjectInput(
 ): ValidatedProjectInput {
   const projectName = validateProjectName(input.projectName);
   const cwd = resolve(input.cwd);
+  const destination = resolve(cwd, projectName);
+
+  if (destination.length > MAX_PROJECT_DESTINATION_PATH_LENGTH) {
+    throw new ValidationCliError(
+      `Project destination path must be no more than ${MAX_PROJECT_DESTINATION_PATH_LENGTH} characters for portable filesystem support. Use a shorter project name or a shorter working-directory path.`,
+    );
+  }
 
   return {
     projectName,
@@ -98,6 +116,56 @@ function assertDestinationWithinRoot(root: string, destination: string): void {
   }
 }
 
+function assertSymlinkAncestorContainment(
+  root: string,
+  destination: string,
+  fileSystem: DestinationFileSystem,
+): void {
+  if (!fileSystem.realpath || !fileSystem.exists(root)) {
+    return;
+  }
+
+  try {
+    const realRoot = fileSystem.realpath(root);
+    let existing = destination;
+    while (!fileSystem.exists(existing)) {
+      const parent = dirname(existing);
+      if (parent === existing) break;
+      existing = parent;
+    }
+
+    if (fileSystem.exists(existing)) {
+      const realExisting = fileSystem.realpath(existing);
+      const rel = relative(realRoot, realExisting);
+      if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new ValidationCliError(
+          'Project destination must remain inside the current working directory.',
+        );
+      }
+    }
+
+    let current = destination;
+    while (current !== dirname(current)) {
+      const parent = dirname(current);
+      if (fileSystem.exists(current) && fileSystem.exists(parent)) {
+        const realCurrent = fileSystem.realpath(current);
+        const realParent = fileSystem.realpath(parent);
+        const rel = relative(realParent, realCurrent);
+        if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+          throw new ValidationCliError(
+            'Project destination must remain inside the current working directory.',
+          );
+        }
+      }
+      current = parent;
+    }
+  } catch (error) {
+    if (error instanceof ValidationCliError) {
+      throw error;
+    }
+  }
+}
+
 export function planProjectDestination(
   input: ValidatedProjectInput,
   fileSystem: DestinationFileSystem = nodeFileSystem,
@@ -106,11 +174,12 @@ export function planProjectDestination(
   const destination = resolve(root, input.projectName);
 
   assertDestinationWithinRoot(root, destination);
+  assertSymlinkAncestorContainment(root, destination, fileSystem);
 
   if (fileSystem.exists(destination)) {
     if (!fileSystem.isDirectory(destination)) {
       throw new ValidationCliError(
-        `Destination already exists and is not a directory: ${destination}`,
+        `Destination already exists and is not a directory: ${destination}.`,
       );
     }
 

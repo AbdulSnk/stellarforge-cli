@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* global process, console */
 /**
  * SW-105 — GitHub Actions least-privilege permissions conformance audit.
  * Static check only. Does not modify workflow permissions.
@@ -12,25 +13,54 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const WRITE_PERMS = new Set([
-  'write',
-  'write-all',
-  'admin',
-]);
+/** Artifact path patterns that must never be uploaded. */
+const FORBIDDEN_ARTIFACT_PATTERNS = [
+  /\.env(\b|$)/i,
+  /(^|\/)\.env\./i,
+  /credentials/i,
+  /secrets?/i,
+  /(^|\/)\.npmrc$/i,
+  /(^|\/)\.netrc$/i,
+  /(^|\/)\.ssh(\/|$)/i,
+  /(^|\/)\.aws(\/|$)/i,
+  /(^|\/)\.git(\/|$)/i,
+  /(^|\/)\.cache(\/|$)/i,
+  /(^|\/)\.local(\/|$)/i,
+  /(^|\/)\.DS_Store$/i,
+];
 
-/** Jobs allowed to request elevated permissions (release workflow only). */
-const RELEASE_JOB_ALLOWLIST = {
+/** Artifact paths that would upload the entire workspace. */
+const BROAD_ARTIFACT_PATHS = /^(?:\.|\.\/|\*\*|\/)$/;
+
+/** Workflows that may publish release artifacts. */
+const RELEASE_PUBLISHING_WORKFLOWS = new Set(['release.yml']);
+
+/** PR-triggered workflows must never publish release artifacts. */
+const PR_TRIGGER_PATTERN = /^on:\s*$|^[ ]{2}(pull_request|pull_request_target):/m;
+const JOB_PERMISSION_ALLOWLIST = {
   'release.yml': {
     version: new Set(['contents:write', 'pull-requests:write']),
-    publish: new Set(['contents:write', 'id-token:write', 'packages:write']),
-    // adjust names to match release.yml job ids if different
+    publish: new Set(['contents:write', 'id-token:write']),
+  },
+  'wave-stale-prs.yml': {
+    stale: new Set(['issues:write', 'pull-requests:write']),
+  },
+  'codeql.yml': {
+    analyze: new Set(['security-events:write']),
+  },
+  'scorecard.yml': {
+    scorecard: new Set(['security-events:write', 'id-token:write']),
+  },
+  'wave-claim.yml': {
+    guidance: new Set(['issues:write']),
+  },
+  'wave-intake.yml': {
+    sync: new Set(['issues:write']),
+  },
+  'wave-pr-readiness.yml': {
+    readiness: new Set(['issues:write']),
   },
 };
-
-const READ_OK = new Set([
-  'read',
-  'none',
-]);
 
 function listYamlFiles(dir) {
   if (!fs.existsSync(dir)) return [];
@@ -41,52 +71,55 @@ function listYamlFiles(dir) {
 }
 
 /**
- * Minimal line scanner for `permissions:` maps (top-level or under a job).
- * Not a full YAML parser — sufficient for GHA permissions blocks.
+ * Minimal line scanner for permissions maps. It intentionally supports only
+ * the block-map syntax used by this repository's workflows; it is not a YAML
+ * parser and must be paired with workflow YAML/actionlint validation.
  */
 function extractPermissionBlocks(text) {
   const lines = text.split(/\r?\n/);
   const blocks = [];
-  let i = 0;
   let currentJob = null;
 
-  while (i < lines.length) {
+  for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const jobMatch = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
-    if (jobMatch && !line.trimStart().startsWith('#')) {
-      // heuristic: job keys under jobs:
-      currentJob = jobMatch[1];
-    }
     if (/^jobs:\s*$/.test(line)) {
       currentJob = null;
+      continue;
+    }
+
+    const jobMatch = line.match(/^[ ]{2}([A-Za-z0-9_-]+):\s*$/);
+    if (jobMatch && currentJob !== null || jobMatch && lines.slice(0, i).some((v) => /^jobs:\s*$/.test(v))) {
+      currentJob = jobMatch[1];
     }
 
     const topPerm = line.match(/^permissions:\s*(.*)$/);
-    const jobPerm = line.match(/^    permissions:\s*(.*)$/);
-    const permMatch = topPerm || jobPerm;
-    if (permMatch) {
-      const scope = topPerm ? 'top-level' : 'job';
-      const job = topPerm ? null : currentJob;
-      const rest = (permMatch[1] || '').trim();
-      const entries = [];
+    const jobPerm = line.match(/^[ ]{4}permissions:\s*(.*)$/);
+    const match = topPerm || jobPerm;
+    if (!match) continue;
 
-      if (rest === 'read-all' || rest === 'write-all' || rest === '{}') {
-        entries.push({ key: rest === '{}' ? '<empty>' : rest, value: rest });
-      } else if (rest.length === 0) {
-        // nested map
-        let j = i + 1;
-        while (j < lines.length) {
-          const m = lines[j].match(/^ {2,6}([A-Za-z0-9_-]+):\s*(\S+)\s*$/);
-          if (!m) break;
-          entries.push({ key: m[1], value: m[2] });
-          j++;
-        }
-        i = j - 1;
+    const scope = topPerm ? 'top-level' : 'job';
+    const entries = [];
+    const rest = (match[1] || '').trim();
+
+    if (rest === 'read-all' || rest === 'write-all' || rest === '{}') {
+      entries.push({ key: rest === '{}' ? '<empty>' : rest, value: rest });
+    } else if (rest.length === 0) {
+      let j = i + 1;
+      while (j < lines.length) {
+        const entry = lines[j].match(/^[ ]{2,6}([A-Za-z0-9_-]+):\s*(\S+)\s*$/);
+        if (!entry) break;
+        entries.push({ key: entry[1], value: entry[2] });
+        j++;
       }
-
-      blocks.push({ scope, job, entries, line: i + 1 });
+      i = j - 1;
     }
-    i++;
+
+    blocks.push({
+      scope,
+      job: scope === 'job' ? currentJob : null,
+      entries,
+      line: i + 1,
+    });
   }
   return blocks;
 }
@@ -95,87 +128,83 @@ function normalizePerm(key, value) {
   if (key === 'write-all' || value === 'write-all') return 'write-all';
   if (key === 'read-all' || value === 'read-all') return 'read-all';
   if (key === '<empty>' || value === '{}') return 'empty';
-  return `\( {key}: \){value}`;
+  return `${key}:${value}`;
 }
 
-function isElevated(norm) {
-  if (norm === 'write-all') return true;
-  if (norm === 'read-all') return false;
-  if (norm === 'empty') return false;
-  const [, value] = norm.split(':');
-  return value === 'write' || value === 'admin';
+function extractArtifactUploads(text) {
+  const lines = text.split(/\r?\n/);
+  const uploads = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!/uses:\s*actions\/upload-artifact@/.test(line)) continue;
+    const upload = { line: i + 1, retention: null, paths: [], name: null };
+    let j = i + 1;
+    while (j < lines.length) {
+      const next = lines[j];
+      if (/^[ ]{0,6}-\s+uses:/.test(next) || /^[ ]{0,6}uses:\s*actions\//.test(next)) break;
+      const retention = next.match(/retention-days:\s*(\S+)/);
+      if (retention) upload.retention = retention[1];
+      const name = next.match(/^[ ]+name:\s*(\S+)/);
+      if (name && upload.name === null) upload.name = name[1];
+      const pathMatch = next.match(/^[ ]+path:\s*(\S+)/);
+      if (pathMatch) upload.paths.push(pathMatch[1]);
+      j++;
+    }
+    uploads.push(upload);
+  }
+  return uploads;
 }
 
-function auditFile(filePath) {
+function auditArtifacts(filePath) {
   const base = path.basename(filePath);
   const text = fs.readFileSync(filePath, 'utf8');
-  const blocks = extractPermissionBlocks(text);
   const violations = [];
+  const uploads = extractArtifactUploads(text);
+  const isPrWorkflow = PR_TRIGGER_PATTERN.test(text);
 
-  const isRelease = /^release/i.test(base);
-  const allowForFile = RELEASE_JOB_ALLOWLIST[base] || {};
+  for (const upload of uploads) {
+    if (upload.retention === null) {
+      violations.push({
+        file: base,
+        line: upload.line,
+        message: 'artifact upload missing explicit retention-days',
+      });
+    } else if (!/^\d+$/.test(upload.retention) || Number(upload.retention) <= 0) {
+      violations.push({
+        file: base,
+        line: upload.line,
+        message: `artifact upload has invalid retention-days: ${upload.retention}`,
+      });
+    }
 
-  if (blocks.length === 0) {
-    violations.push({
-      file: base,
-      line: 1,
-      message: 'missing explicit permissions block (must fail closed / declare minimal)',
-    });
-    return violations;
-  }
-
-  for (const block of blocks) {
-    for (const { key, value } of block.entries) {
-      const norm = normalizePerm(key, value);
-
-      if (norm === 'write-all') {
-        violations.push({
-          file: base,
-          line: block.line,
-          message: `prohibited broad permissions: write-all (${block.scope})`,
-        });
-        continue;
-      }
-
-      if (!isElevated(norm)) continue;
-
-      // Elevated permission found
-      if (!isRelease) {
-        violations.push({
-          file: base,
-          line: block.line,
-          message: `PR/CI workflow must not use elevated permission ${norm} at ${block.scope}`,
-        });
-        continue;
-      }
-
-      // Release workflow: top-level must not elevate (prefer permissions: {})
-      if (block.scope === 'top-level') {
-        violations.push({
-          file: base,
-          line: block.line,
-          message: `release top-level must not grant ${norm}; use job-level allowlist only`,
-        });
-        continue;
-      }
-
-      const job = block.job || '';
-      const allowed = allowForFile[job];
-      if (!allowed || !allowed.has(norm)) {
-        // id-token:write special callout
-        if (norm === 'id-token:write') {
+    for (const p of upload.paths) {
+      for (const pattern of FORBIDDEN_ARTIFACT_PATTERNS) {
+        if (pattern.test(p)) {
           violations.push({
             file: base,
-            line: block.line,
-            message: `id-token: write not allowlisted for job "${job}"`,
+            line: upload.line,
+            message: `artifact path "${p}" may include secrets, env files, or local caches`,
           });
-        } else {
-          violations.push({
-            file: base,
-            line: block.line,
-            message: `elevated \( {norm} not allowlisted for job " \){job}"`,
-          });
+          break;
         }
+      }
+      if (BROAD_ARTIFACT_PATHS.test(p)) {
+        violations.push({
+          file: base,
+          line: upload.line,
+          message: `artifact path "${p}" sweeps the entire workspace`,
+        });
+      }
+    }
+
+    if (isPrWorkflow && !RELEASE_PUBLISHING_WORKFLOWS.has(base)) {
+      const name = upload.name || '';
+      if (/release/i.test(name)) {
+        violations.push({
+          file: base,
+          line: upload.line,
+          message: `PR workflow must not publish release artifact "${name}"`,
+        });
       }
     }
   }
@@ -183,13 +212,67 @@ function auditFile(filePath) {
   return violations;
 }
 
-export function auditWorkflowDirectory(dir) {
-  const files = listYamlFiles(dir);
-  const all = [];
-  for (const f of files) {
-    all.push(...auditFile(f));
+function isElevated(permission) {
+  if (permission === 'write-all') return true;
+  if (permission === 'read-all' || permission === 'empty') return false;
+  const value = permission.split(':')[1];
+  return value === 'write' || value === 'admin';
+}
+
+function auditFile(filePath) {
+  const base = path.basename(filePath);
+  const blocks = extractPermissionBlocks(fs.readFileSync(filePath, 'utf8'));
+  const violations = [];
+  const allowlist = JOB_PERMISSION_ALLOWLIST[base] || {};
+
+  if (blocks.length === 0) {
+    return [{
+      file: base,
+      line: 1,
+      message: 'missing explicit permissions block (declare minimal permissions)',
+    }];
   }
-  return all;
+
+  for (const block of blocks) {
+    for (const { key, value } of block.entries) {
+      const permission = normalizePerm(key, value);
+      if (permission === 'write-all') {
+        violations.push({
+          file: base,
+          line: block.line,
+          message: `prohibited broad permissions: write-all (${block.scope})`,
+        });
+        continue;
+      }
+      if (!isElevated(permission)) continue;
+
+      if (block.scope === 'top-level') {
+        violations.push({
+          file: base,
+          line: block.line,
+          message: `elevated permission ${permission} must be scoped to an allowlisted job`,
+        });
+        continue;
+      }
+
+      const allowed = allowlist[block.job || ''];
+      if (!allowed || !allowed.has(permission)) {
+        violations.push({
+          file: base,
+          line: block.line,
+          message: `elevated permission ${permission} is not allowlisted for job "${block.job || ''}"`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
+export function auditWorkflowDirectory(dir) {
+  return listYamlFiles(dir).flatMap((file) => [
+    ...auditFile(file),
+    ...auditArtifacts(file),
+  ]);
 }
 
 // CLI
@@ -197,8 +280,8 @@ const dir = process.argv[2] || path.join(process.cwd(), '.github/workflows');
 const violations = auditWorkflowDirectory(dir);
 if (violations.length) {
   console.error('Workflow permissions conformance FAILED:\n');
-  for (const v of violations) {
-    console.error(`- \( {v.file}: \){v.line} ${v.message}`);
+  for (const violation of violations) {
+    console.error(`- ${violation.file}: ${violation.line} ${violation.message}`);
   }
   process.exit(1);
 }

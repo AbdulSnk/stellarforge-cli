@@ -8,6 +8,10 @@ import {
   createCapturedTerminalOutput,
   withTempDirectory,
 } from './helpers/index.js';
+import {
+  assertNoArbitraryProcessKilling,
+  assertNoAutomaticPortHopping,
+} from './helpers/port-collision.js';
 
 function runNpmScript(projectRoot: string, script: string) {
   const npm = createNpmInvocation(['run', script]);
@@ -40,6 +44,9 @@ describe('API Service template', () => {
         expect(existsSync(join(projectRoot, 'test', 'server.test.js'))).toBe(
           true,
         );
+        expect(existsSync(join(projectRoot, 'test', 'config.test.js'))).toBe(
+          true,
+        );
         expect(captured.stdoutText()).toContain(
           'Created demo-api from api-service',
         );
@@ -58,6 +65,8 @@ describe('API Service template', () => {
         expect(environmentExample).toContain('STELLAR_NETWORK=TESTNET');
         expect(environmentExample).toContain('STELLAR_HORIZON_URL=https://');
         expect(environmentExample).toContain('STELLAR_RPC_URL=https://');
+        expect(environmentExample).toContain('STELLAR_NETWORK=LOCAL');
+        expect(environmentExample).toContain('http://127.0.0.1:8000');
         expect(environmentExample).not.toMatch(/SECRET|SEED|PRIVATE_KEY/);
 
         const check = runNpmScript(projectRoot, 'check');
@@ -74,6 +83,28 @@ describe('API Service template', () => {
         expect(generatedReadme).toContain('src/stellar-client.js');
         expect(generatedReadme).toContain('Never commit secret keys');
         expect(generatedReadme).toContain('official Stellar documentation');
+        expect(generatedReadme).toContain('Validation rules');
+        expect(generatedReadme).toContain('Network configuration policy');
+        expect(generatedReadme).toContain('Public bind exposure policy');
+        expect(generatedReadme).toContain('CORS');
+        expect(generatedReadme).toContain(
+          'https://horizon-testnet.stellar.org',
+        );
+        expect(generatedReadme).toContain(
+          'https://soroban-testnet.stellar.org',
+        );
+        // Port-collision guidance (issue SW-196).
+        expect(generatedReadme).toContain('EADDRINUSE');
+        expect(generatedReadme).toContain('API_PORT');
+        expect(generatedReadme).toContain('API_HOST');
+        expect(generatedReadme).toContain('netstat -ano');
+        expect(generatedReadme).toContain('lsof -i :3000');
+        expect(generatedReadme).toContain('taskkill /PID');
+        expect(generatedReadme).toContain('kill <pid>');
+        expect(generatedReadme).not.toContain('BACKEND_PORT');
+        expect(generatedReadme).not.toContain('FRONTEND_PORT');
+        assertNoArbitraryProcessKilling(generatedReadme);
+        assertNoAutomaticPortHopping(generatedReadme);
       }),
     15_000,
   );

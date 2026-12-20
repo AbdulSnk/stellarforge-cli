@@ -5,7 +5,7 @@
 > **Status:** 🚧 Implemented MVP / pre-v1 stabilization  
 > **Current source version:** 0.1.0  
 > **License:** MIT  
-> **Runtime:** TypeScript on Node.js
+> **Runtime:** TypeScript on Node.js 22.13+ LTS or Node.js 24 LTS
 
 ---
 
@@ -16,6 +16,25 @@ StellarForge CLI is the primary command-line entry point into the **StellarForge
 The project addresses repetitive setup around Stellar application development: project structure, supported tooling, configuration, local workflows, testing, and deployment orchestration. Rather than claiming to replace the underlying Stellar tools, StellarForge CLI will provide a consistent layer that coordinates them through documented conventions and reusable project templates.
 
 The initial MVP command surface and release/security foundation are implemented. The project is now in pre-v1 stabilization: compatibility, documentation, security, usability, and release-readiness evidence are being hardened before the CLI is presented as a stable v1.0 tool.
+
+---
+
+## Installation
+
+Run on demand without modifying global state or `PATH`:
+
+```bash
+npx @diginodes/stellarforge-cli new my-app
+```
+
+Or install globally using npm:
+
+```bash
+npm install -g @diginodes/stellarforge-cli
+stellarforge new my-app
+```
+
+For platform prerequisites, local source checkout setup, and global PATH troubleshooting, see the [Installation Guide](docs/guides/installation.md) and [PATH troubleshooting](docs/guides/installation.md#path-troubleshooting).
 
 ---
 
@@ -138,15 +157,16 @@ See [SECURITY.md](SECURITY.md), the [threat model](docs/architecture/threat-mode
 
 ## Implemented Commands
 
-| Command | MVP purpose | Status |
-| --- | --- | --- |
-| `stellarforge new` | Create a supported Stellar project | Implemented |
-| `stellarforge doctor` | Validate the development environment | Implemented |
-| `stellarforge dev` | Orchestrate supported local development | Implemented |
-| `stellarforge test` | Run supported project tests | Implemented |
-| `stellarforge deploy` | Deploy through the MVP Testnet workflow | Implemented |
-| `stellarforge --help` | Display CLI usage/help | Implemented |
-| `stellarforge --version` | Display CLI version | Implemented |
+| Command                  | MVP purpose                             | Status      |
+| ------------------------ | --------------------------------------- | ----------- |
+| `stellarforge new`       | Create a supported Stellar project      | Implemented |
+| `stellarforge doctor`    | Validate the development environment    | Implemented |
+| `stellarforge dev`       | Orchestrate supported local development | Implemented |
+| `stellarforge test`      | Run supported project tests             | Implemented |
+| `stellarforge deploy`    | Deploy through the MVP Testnet workflow | Implemented |
+| `stellarforge validate`  | Check local project requirements        | Implemented |
+| `stellarforge --help`    | Display CLI usage/help                  | Implemented |
+| `stellarforge --version` | Display CLI version                     | Implemented |
 
 `stellarforge add`, plugin architecture, remote template registries, and Mainnet deployment are **not implemented** and remain post-v1 or separately reviewed candidates.
 

@@ -20,7 +20,8 @@ describe('GHA least-privilege permissions audit (SW-105)', () => {
     const all = auditWorkflowDirectory(fixtures);
     expect(
       all.some(
-        (v) => v.file === 'pr-ci-bad-write-all.yml' && /write-all/.test(v.message),
+        (v) =>
+          v.file === 'pr-ci-bad-write-all.yml' && /write-all/.test(v.message),
       ),
     ).toBe(true);
   });
@@ -38,15 +39,76 @@ describe('GHA least-privilege permissions audit (SW-105)', () => {
 
   it('allows release job allowlisted writes', () => {
     const all = auditWorkflowDirectory(fixtures);
-    // release-ok.yml uses job ids version/publish — may still flag if allowlist key is release.yml only
-    // For fixtures, basename is release-ok.yml so elevated jobs are not allowlisted by filename;
-    // document that production allowlist keys real release.yml.
-    // Here we assert bad OIDC job fails:
+    // The fixture deliberately uses an unallowlisted workflow basename and
+    // must not inherit production release exceptions.
     expect(
       all.some(
         (v) =>
           v.file === 'release-bad-id-token.yml' && /id-token/.test(v.message),
       ),
     ).toBe(true);
+  });
+});
+
+describe('GKA artifact retention and permissions conformance audit (SW-178)', () => {
+  it('requires explicit retention-days on every artifact upload', () => {
+    const all = auditWorkflowDirectory(fixtures);
+    expect(
+      all.some(
+        (v) =>
+          v.file === 'artifact-bad-no-retention.yml' &&
+          /retention-days/.test(v.message),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects out-of-range retention periods', () => {
+    const all = auditWorkflowDirectory(fixtures);
+    expect(
+      all.some(
+        (v) =>
+          v.file === 'artifact-bad-retention-range.yml' &&
+          /retention-days/.test(v.message),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects artifact paths that include generated secrets or local env files', () => {
+    const all = auditWorkflowDirectory(fixtures);
+    expect(
+      all.some(
+        (v) =>
+          v.file === 'artifact-bad-secrets-path.yml' &&
+          /artifact path/.test(v.message),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects artifact paths that sweep the entire workspace', () => {
+    const all = auditWorkflowDirectory(fixtures);
+    expect(
+      all.some(
+        (v) =>
+          v.file === 'artifact-bad-workspace.yml' &&
+          /artifact path/.test(v.message),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects release artifact publishing from PR workflows', () => {
+    const all = auditWorkflowDirectory(fixtures);
+    expect(
+      all.some(
+        (v) =>
+          v.file === 'pr-bad-release-artifact.yml' &&
+          /release artifact/.test(v.message),
+      ),
+    ).toBe(true);
+  });
+
+  it('accepts a conformant artifact upload workflow', () => {
+    const all = auditWorkflowDirectory(fixtures);
+    const hits = all.filter((v) => v.file === 'artifact-ok.yml');
+    expect(hits).toEqual([]);
   });
 });

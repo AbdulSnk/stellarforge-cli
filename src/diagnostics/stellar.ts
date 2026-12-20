@@ -10,11 +10,14 @@ import { isAtLeast, parseNumericVersion } from './version.js';
 // software-version matrix. Keep this compatibility floor explicit and review
 // it when StellarForge changes its supported network/tooling baseline.
 const MINIMUM_STELLAR_CLI = { major: 27, minor: 1, patch: 0 } as const;
+const STELLAR_CLI_INSTALL_URL =
+  'https://developers.stellar.org/docs/tools/cli/install-cli';
 
 function parseStellarVersion(output: string): string | null {
   const value = output.trim();
-  const match = /^v?(\d+\.\d+\.\d+)(?:[-+][0-9A-Za-z.-]+)?$/.exec(value);
-  return match?.[1] ?? null;
+  // prettier-ignore
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
+  return match ? match[1] + '.' + match[2] + '.' + match[3] : null;
 }
 
 export function createStellarDiagnostic(
@@ -23,10 +26,14 @@ export function createStellarDiagnostic(
   return {
     id: 'stellar',
     label: 'Stellar CLI',
-    run(): DiagnosticResult {
+    run(remainingBudgetMs?: number): DiagnosticResult {
       // `stellar version --only-version` is the official machine-friendly
       // version command. It does not inspect identities, keys, or config.
-      const result = execute('stellar', ['version', '--only-version']);
+      const result = execute(
+        'stellar',
+        ['version', '--only-version'],
+        remainingBudgetMs,
+      );
 
       if (classifyCommandResult(result) !== 'ok') {
         return {
@@ -34,8 +41,7 @@ export function createStellarDiagnostic(
           label: 'Stellar CLI',
           status: 'fail',
           message: 'Stellar CLI is unavailable or could not be executed.',
-          remediation:
-            'Install the current Stellar CLI and ensure `stellar` is available on PATH. See https://developers.stellar.org/docs/tools/cli/install-cli.',
+          remediation: `Install or update the official Stellar CLI (${STELLAR_CLI_INSTALL_URL}), then ensure \`stellar\` is on PATH and \`stellar version --only-version\` reports a version.`,
         };
       }
 
@@ -48,8 +54,7 @@ export function createStellarDiagnostic(
           label: 'Stellar CLI',
           status: 'fail',
           message: 'Stellar CLI returned an unrecognized version.',
-          remediation:
-            'Verify `stellar version --only-version` works and reinstall Stellar CLI if necessary.',
+          remediation: `Run \`stellar version --only-version\`; if it does not report a semantic version, reinstall or update the official Stellar CLI (${STELLAR_CLI_INSTALL_URL}).`,
         };
       }
 
@@ -59,8 +64,7 @@ export function createStellarDiagnostic(
           label: 'Stellar CLI',
           status: 'fail',
           message: `Unsupported Stellar CLI version ${version}.`,
-          remediation:
-            'Upgrade to Stellar CLI >=27.1.0 before using StellarForge Stellar workflows.',
+          remediation: `Update the official Stellar CLI to >=27.1.0 (${STELLAR_CLI_INSTALL_URL}), then verify \`stellar version --only-version\` reports a supported version.`,
         };
       }
 

@@ -11,9 +11,24 @@ StellarForge CLI uses predictable process exit codes so humans, scripts, and CI 
 | `2` | Validation / usage failure | User input, command syntax, options, arguments, or other validated input was invalid. |
 | `3` | Subprocess failure | A required external process or tool failed. |
 | `4` | Internal failure | StellarForge detected a known internal failure condition that should not expose implementation details to the user. |
-| `5` | Diagnostic failure | A diagnostic command completed normally but one or more required health checks failed. |
+| `5` | Diagnostic failure | A diagnostic command completed normally but one or more required checks failed; used by `doctor` (environment health) and `stellarforge validate` (local project requirements). |
+| `130` | Cancellation | The operation was interrupted by the user (SIGINT or equivalent) and stopped before completion. |
+
 
 These values are part of the CLI contract and should not be changed casually. New stable categories require deliberate review and documentation.
+
+## Doctor / Diagnostic Contract
+
+`stellarforge doctor` evaluates registered checks sequentially in registration order, then reports an aggregate result. Summary counts are over the evaluated check set: `pass + warn + fail == total`.
+
+| Scenario | Aggregate health | Exit code |
+|---|---|---|
+| No diagnostics registered / empty set (`total` 0) | No diagnostics registered | `0` |
+| All checks pass | Ready | `0` |
+| Mixed pass/warn, no failures | Usable with warnings | `0` |
+| Any failed check (including timeout or unavailable tool) | Action required | `5` |
+
+An incomplete/partial diagnostic set (for example, checks without remediation) is rendered deterministically as-is and counted by its reported statuses; missing remediation text does not change aggregation or exit code. Human summary/health lines and machine-readable summary counts must describe the same contract.
 
 ## Troubleshooting by Exit Code
 
@@ -21,7 +36,8 @@ These values are part of the CLI contract and should not be changed casually. Ne
 |---:|---|
 | `2` | [Usage](troubleshooting.md#command-or-option-is-not-recognized), [`new`](troubleshooting.md#stellarforge-new-cannot-create-the-project), [project name](troubleshooting.md#project-name-is-rejected), [configuration](troubleshooting.md#configuration-file-is-rejected), [deployment network](troubleshooting.md#deployment-network-is-required), or [deployment identity](troubleshooting.md#deployment-identity-is-rejected) |
 | `3` | [`dev`](troubleshooting.md#stellarforge-dev-says-no-supported-script-exists), [`test`](troubleshooting.md#stellarforge-test-cannot-find-a-workflow), or [Stellar CLI deployment](troubleshooting.md#stellar-cli-deployment-fails) |
-| `5` | [`doctor`](troubleshooting.md#stellarforge-doctor-reports-failures) |
+| `5` | [`doctor`](troubleshooting.md#stellarforge-doctor-reports-failures), [`validate`](troubleshooting.md#stellarforge-validate-reports-required-project-failures) |
+| `130` | [Cancellation](troubleshooting.md#cancelled-operation) |
 | `1` or `4` | [Unexpected or internal failure](troubleshooting.md#unexpected-or-internal-failure) |
 
 The full index is at [Troubleshooting](troubleshooting.md#find-your-problem).
@@ -34,6 +50,7 @@ The full index is at [Troubleshooting](troubleshooting.md#find-your-problem).
 - internal failures render a generic message while preserving the underlying cause internally;
 - unexpected exceptions render a generic message and do not expose the original error message or stack trace by default;
 - diagnostic failures use exit code `5` when the command itself completed but its health assessment contains failed required checks;
+- cancellation reports use exit code `130` and are written to stderr without any success output;
 - Commander parser failures are mapped to exit code `2` without duplicating Commander's existing usage/error rendering;
 - `--help` and `--version` remain successful exits with code `0`.
 
@@ -43,7 +60,7 @@ The full index is at [Troubleshooting](troubleshooting.md#find-your-problem).
 - failed subprocesses must not be silently converted to success;
 - test failures must propagate meaningful failure status;
 - deployment failures must never return success;
-- interrupted/cancelled-operation semantics will be documented when cancellation support is implemented;
+- interrupted/cancelled operations must return the documented cancellation exit code `130` and must not report success;
 - future command-specific errors should use the centralized CLI error boundary or a deliberately documented stable category instead of assigning ad hoc process exit codes.
 
 The source-level constants in the CLI error module and this reference must remain aligned.

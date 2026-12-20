@@ -13,8 +13,13 @@ import {
 } from './version.js';
 
 const MINIMUM_NODE: NumericVersion = { major: 22, minor: 13, patch: 0 };
-const MAXIMUM_NODE_MAJOR = 25;
 const MINIMUM_NPM: NumericVersion = { major: 10, minor: 9, patch: 0 };
+const NODE_REMEDIATION =
+  'Install a supported Node.js LTS release (>=22.13.0 <23 or >=24.0.0 <25).';
+const NPM_UNAVAILABLE_REMEDIATION =
+  'Install npm >=10.9.0 and ensure it is available on PATH.';
+const NPM_VERSION_REMEDIATION =
+  'Install npm >=10.9.0 and verify `npm --version` returns a numeric version.';
 
 function failure(
   id: string,
@@ -39,19 +44,20 @@ export function createNodeDiagnostic(
           'node',
           'Node.js',
           'Could not determine a valid Node.js version.',
-          'Install a supported Node.js release (>=22.13.0 and <25).',
+          NODE_REMEDIATION,
         );
       }
 
-      if (
-        !isAtLeast(parsed, MINIMUM_NODE) ||
-        parsed.major >= MAXIMUM_NODE_MAJOR
-      ) {
+      const supportedNodeMajor =
+        (parsed.major === 22 && isAtLeast(parsed, MINIMUM_NODE)) ||
+        parsed.major === 24;
+
+      if (!supportedNodeMajor) {
         return failure(
           'node',
           'Node.js',
           `Unsupported Node.js version ${nodeVersion}.`,
-          'Use Node.js >=22.13.0 and <25.',
+          NODE_REMEDIATION,
         );
       }
 
@@ -71,16 +77,16 @@ export function createNpmDiagnostic(
   return {
     id: 'npm',
     label: 'npm',
-    run(): DiagnosticResult {
+    run(remainingBudgetMs?: number): DiagnosticResult {
       const npm = createNpmInvocation(['--version']);
-      const result = execute(npm.command, npm.args);
+      const result = execute(npm.command, npm.args, remainingBudgetMs);
 
       if (classifyCommandResult(result) !== 'ok') {
         return failure(
           'npm',
           'npm',
           'npm is unavailable or could not be executed.',
-          'Install npm >=10.9.0 and ensure it is available on PATH.',
+          NPM_UNAVAILABLE_REMEDIATION,
         );
       }
 
@@ -92,7 +98,7 @@ export function createNpmDiagnostic(
           'npm',
           'npm',
           'npm returned an unrecognized version.',
-          'Install npm >=10.9.0 and verify `npm --version` returns a numeric version.',
+          NPM_VERSION_REMEDIATION,
         );
       }
 
@@ -101,7 +107,7 @@ export function createNpmDiagnostic(
           'npm',
           'npm',
           `Unsupported npm version ${version}.`,
-          'Upgrade to npm >=10.9.0.',
+          NPM_VERSION_REMEDIATION,
         );
       }
 

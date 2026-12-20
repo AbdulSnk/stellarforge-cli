@@ -37,7 +37,7 @@ Contributor issues may improve these surfaces without casually changing their pu
 9. Exit-code and safe-error behavior remains centralized.
 10. PR CI remains unprivileged. Publishing/release execution remains isolated to protected workflows and trusted refs.
 11. Runtime dependencies remain intentionally minimal. Adding a runtime dependency requires explicit justification and dependency/supply-chain review.
-12. Supported runtime/platform policy remains Node `>=22.13.0 <25`, npm `>=10.9.0`, with Linux/macOS/Windows coverage unless a maintainer-approved compatibility issue changes it.
+12. Supported runtime/platform policy remains Node `>=22.13.0 <23 || >=24.0.0 <25` (the Node 22 and 24 LTS majors), npm `>=10.9.0`, with Linux/macOS/Windows coverage unless a maintainer-approved compatibility issue changes it.
 
 ## Protected/core surfaces
 

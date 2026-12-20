@@ -12,8 +12,7 @@ export class MockChildProcess implements ManagedChildProcess {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   #exitListener:
-    | ((code: number | null, signal: NodeJS.Signals | null) => void)
-    | undefined;
+    ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined;
   #errorListener: ((error: Error) => void) | undefined;
 
   once(event: 'error', listener: (error: Error) => void): this;
@@ -44,6 +43,9 @@ export class MockChildProcess implements ManagedChildProcess {
   }
 
   exitWith(code: number | null, signal: NodeJS.Signals | null = null): void {
+    // End both stdio streams so the supervisor observes the full lifecycle.
+    this.stdout.end();
+    this.stderr.end();
     this.#exitListener?.(code, signal);
   }
 

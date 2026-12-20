@@ -12,10 +12,16 @@ function parseToolVersion(
   output: string,
   tool: 'rustc' | 'cargo',
 ): string | null {
-  const match = new RegExp(`^${tool} (\\d+\\.\\d+\\.\\d+)`, 'i').exec(
-    output.trim(),
-  );
-  return match?.[1] ?? null;
+  const match = new RegExp(
+    `^${tool} (\\d+)\\.(\\d+)\\.(\\d+)(?=$|\\r?\\n|-| \\()`,
+    'i',
+  ).exec(output.trim());
+
+  if (!match) {
+    return null;
+  }
+
+  return `${match[1]}.${match[2]}.${match[3]}`;
 }
 
 export function createRustDiagnostic(
@@ -24,10 +30,22 @@ export function createRustDiagnostic(
   return {
     id: 'rust',
     label: 'Rust',
-    run(): DiagnosticResult {
-      const result = execute('rustc', ['--version']);
+    run(remainingBudgetMs?: number): DiagnosticResult {
+      const result = execute('rustc', ['--version'], remainingBudgetMs);
+      const outcome = classifyCommandResult(result);
 
-      if (classifyCommandResult(result) !== 'ok') {
+      if (outcome === 'timed-out') {
+        return {
+          id: 'rust',
+          label: 'Rust',
+          status: 'fail',
+          message: 'Rust timed out while reporting its version.',
+          remediation:
+            'Check that `rustc --version` responds promptly and retry the diagnostic.',
+        };
+      }
+
+      if (outcome !== 'ok') {
         return {
           id: 'rust',
           label: 'Rust',
@@ -79,10 +97,22 @@ export function createCargoDiagnostic(
   return {
     id: 'cargo',
     label: 'Cargo',
-    run(): DiagnosticResult {
-      const result = execute('cargo', ['--version']);
+    run(remainingBudgetMs?: number): DiagnosticResult {
+      const result = execute('cargo', ['--version'], remainingBudgetMs);
+      const outcome = classifyCommandResult(result);
 
-      if (classifyCommandResult(result) !== 'ok') {
+      if (outcome === 'timed-out') {
+        return {
+          id: 'cargo',
+          label: 'Cargo',
+          status: 'fail',
+          message: 'Cargo timed out while reporting its version.',
+          remediation:
+            'Check that `cargo --version` responds promptly and retry the diagnostic.',
+        };
+      }
+
+      if (outcome !== 'ok') {
         return {
           id: 'cargo',
           label: 'Cargo',

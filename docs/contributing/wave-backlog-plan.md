@@ -1,6 +1,10 @@
 # StellarForge CLI — Stellar Wave Backlog Plan
 
-**Backlog target:** 120 contributor issues
+**Status: historical inventory.** The SW-001–SW-120 catalogue below records the original contributor backlog and is not the next-wave issue quota.
+
+The next-wave target is **at least 100 genuinely new issues**, using the new issue contract in [next-wave-issue-standard.md](./next-wave-issue-standard.md). Count only newly created next-wave issues (SW-221 onward) that pass the contributor-ready review. Exclude all previous-wave issues (SW-001–SW-220), regardless of whether they are open or closed; exclude all pre-existing non-wave/maintainer issues and pull requests. The target is a creation count, not a requirement to maintain exactly 100 open issues. Do not recycle, duplicate, or relabel previous-wave issues to inflate the count.
+
+The current candidate set contains 101 newly created issues: SW-221–SW-276 and SW-278–SW-322 (SW-277 is intentionally unassigned). They count toward the 100-issue target only after each issue passes the evidence, scope, duplicate, independence, and acceptance-criteria review under the new standard. If fewer than 100 pass that review, failed candidates must be replaced by genuinely new, independently scoped issues before activation. Stellar Wave activation and Drips point allocation remain suspended until explicitly authorized.
 
 This plan defines the dependency graph and contributor taxonomy before GitHub issue creation. It is designed to maximize parallel contribution while preserving the frozen architecture in `docs/contributing/wave-architecture.md`.
 
