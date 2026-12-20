@@ -31,6 +31,7 @@ import {
   MAX_TEMPLATE_ENTRIES,
   resolveGeneratedFileMode,
 } from './template-sources.js';
+import { DESTINATION_ANCESTRY_ERROR } from './validation.js';
 
 const SUBSTITUTION_TOKEN = /\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g;
 
@@ -50,6 +51,11 @@ export const MAX_TEMPLATE_TOTAL_BYTES = 1024 * 1024;
 /** Maximum bytes of a single template file (~46× the largest bundled template file). */
 export const MAX_TEMPLATE_FILE_BYTES = 256 * 1024;
 
+export interface TemplateDestinationFileSystem {
+  exists(path: string): boolean;
+  realpath(path: string): string;
+}
+
 export interface TemplateGenerationOptions {
   readonly templateRoot: string;
   /**
@@ -59,6 +65,7 @@ export interface TemplateGenerationOptions {
   readonly generatorVersion?: string | undefined;
   readonly dryRun?: boolean;
   readonly isCancelled?: () => boolean;
+  readonly fileSystem?: TemplateDestinationFileSystem;
 }
 
 interface TemplateBudget {
@@ -350,7 +357,50 @@ function visitTemplateTree(
   }
 }
 
-function assertDestinationContainment(root: string, destination: string): void {
+function templatePathExistsForContainment(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    ) {
+      return false;
+    }
+    throw new ValidationCliError(DESTINATION_ANCESTRY_ERROR, {
+      cause: error,
+    });
+  }
+}
+
+const nodeTemplateFileSystem: TemplateDestinationFileSystem = {
+  exists: templatePathExistsForContainment,
+  realpath: realpathSync,
+};
+
+function optionalDestinationRealPath(
+  path: string,
+  fileSystem: TemplateDestinationFileSystem,
+): string | undefined {
+  try {
+    return fileSystem.exists(path) ? fileSystem.realpath(path) : undefined;
+  } catch (error) {
+    if (error instanceof ValidationCliError) {
+      throw error;
+    }
+    throw new ValidationCliError(DESTINATION_ANCESTRY_ERROR, {
+      cause: error,
+    });
+  }
+}
+
+function assertDestinationContainment(
+  root: string,
+  destination: string,
+  fileSystem: TemplateDestinationFileSystem,
+): void {
   const destinationParent = dirname(destination);
 
   if (!isWithin(destinationParent, destination)) {
@@ -359,18 +409,18 @@ function assertDestinationContainment(root: string, destination: string): void {
     );
   }
 
-  if (existsSync(root)) {
-    try {
-      const realRoot = realpathSync(root);
+  try {
+    if (fileSystem.exists(root)) {
+      const realRoot = fileSystem.realpath(root);
       let existing = destination;
-      while (!existsSync(existing)) {
+      while (!fileSystem.exists(existing)) {
         const parent = dirname(existing);
         if (parent === existing) break;
         existing = parent;
       }
 
-      if (existsSync(existing)) {
-        const realExisting = realpathSync(existing);
+      if (fileSystem.exists(existing)) {
+        const realExisting = fileSystem.realpath(existing);
         const rel = relative(realRoot, realExisting);
         if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
           throw new ValidationCliError(
@@ -378,29 +428,30 @@ function assertDestinationContainment(root: string, destination: string): void {
           );
         }
       }
-    } catch (error) {
-      if (error instanceof ValidationCliError) throw error;
     }
-  }
 
-  let current = destination;
-  while (current !== dirname(current)) {
-    const parent = dirname(current);
-    if (existsSync(current) && existsSync(parent)) {
-      try {
-        const realCurrent = realpathSync(current);
-        const realParent = realpathSync(parent);
+    let current = destination;
+    while (current !== dirname(current)) {
+      const parent = dirname(current);
+      if (fileSystem.exists(current) && fileSystem.exists(parent)) {
+        const realCurrent = fileSystem.realpath(current);
+        const realParent = fileSystem.realpath(parent);
         const rel = relative(realParent, realCurrent);
         if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
           throw new ValidationCliError(
             'Project destination escapes its validated parent directory.',
           );
         }
-      } catch (error) {
-        if (error instanceof ValidationCliError) throw error;
       }
+      current = parent;
     }
-    current = parent;
+  } catch (error) {
+    if (error instanceof ValidationCliError) {
+      throw error;
+    }
+    throw new ValidationCliError(DESTINATION_ANCESTRY_ERROR, {
+      cause: error,
+    });
   }
 }
 
@@ -412,13 +463,14 @@ export function generateProjectFromTemplate(
   const destination = resolve(context.destination.destination);
   const destinationParent = dirname(destination);
   const root = resolve(context.input.cwd);
+  const destinationFileSystem = options.fileSystem ?? nodeTemplateFileSystem;
 
   // Reject unsafe source entries (symlinks, escaping real paths, non-portable
   // paths, and portable-path collisions) before any file is staged or written.
   collectTemplateSourceTree(templateRoot);
   assertTemplateBudget(templateRoot);
 
-  assertDestinationContainment(root, destination);
+  assertDestinationContainment(root, destination, destinationFileSystem);
 
   const destinationExisted = existsSync(destination);
 
@@ -438,9 +490,10 @@ export function generateProjectFromTemplate(
     }
   }
 
-  const realDestinationParentAtStart = existsSync(destinationParent)
-    ? realpathSync(destinationParent)
-    : undefined;
+  const realDestinationParentAtStart = optionalDestinationRealPath(
+    destinationParent,
+    destinationFileSystem,
+  );
 
   const variables = {
     projectName: context.input.projectName,
@@ -518,12 +571,15 @@ export function generateProjectFromTemplate(
     // copyTemplateTree was still running (it only writes into the unrelated
     // staging directory, never into `destination`), so this closes the
     // time-of-check/time-of-use gap rather than relying on the earlier check.
-    assertDestinationContainment(root, destination);
+    assertDestinationContainment(root, destination, destinationFileSystem);
 
+    const realDestinationParentNow = optionalDestinationRealPath(
+      destinationParent,
+      destinationFileSystem,
+    );
     if (
       realDestinationParentAtStart !== undefined &&
-      (!existsSync(destinationParent) ||
-        realpathSync(destinationParent) !== realDestinationParentAtStart)
+      realDestinationParentNow !== realDestinationParentAtStart
     ) {
       throw new ValidationCliError(
         'Project destination escapes its validated parent directory.',

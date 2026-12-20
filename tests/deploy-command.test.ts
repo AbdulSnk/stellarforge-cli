@@ -9,6 +9,9 @@ import {
 } from '../src/deployment/project.js';
 import { createCapturedTerminalOutput } from './helpers/index.js';
 
+const VALID_CONTRACT_ID =
+  'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+
 class DeployChild implements ManagedChildProcess {
   readonly pid?: number;
   readonly stdout = new PassThrough();
@@ -135,7 +138,7 @@ describe('deploy command', () => {
       '--source',
       'deployer',
     ]);
-    child.stdout.write('CABC123\n');
+    child.stdout.write(`${VALID_CONTRACT_ID}\n`);
     child.exit(0);
     await running;
 
@@ -147,7 +150,9 @@ describe('deploy command', () => {
     expect(captured.stdoutText()).toContain(
       'Deploying smart contract to Stellar Testnet.',
     );
-    expect(captured.stdoutText()).toContain('[stellar:deploy] CABC123');
+    expect(captured.stdoutText()).toContain(
+      `[stellar:deploy] ${VALID_CONTRACT_ID}`,
+    );
   });
 
   it('preserves a failed Stellar CLI deployment as a subprocess failure', async () => {

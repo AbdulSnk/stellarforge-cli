@@ -35,6 +35,8 @@ vi.mock('node:child_process', async (importOriginal) => ({
 }));
 
 const STELLAR_BINARY = process.platform === 'win32' ? 'stellar.exe' : 'stellar';
+const DEPLOY_CONTRACT_ID =
+  'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
 const NON_TESTNET_NETWORKS = [
   'mainnet',
   'MAINNET',
@@ -226,6 +228,7 @@ describe('deployment security regression suite', () => {
     it('ignores Mainnet hints in the environment and pins --network testnet', async () => {
       const result = await deploy({
         args: ['--network', 'testnet', '--source', 'deployer'],
+        childStdout: [`${DEPLOY_CONTRACT_ID}\n`],
         environment: {
           PATH: '/usr/bin',
           STELLAR_NETWORK: 'mainnet',
@@ -306,6 +309,7 @@ describe('deployment security regression suite', () => {
         const result = await runDeployScenario(
           {
             args: ['--network', 'testnet', '--source', 'deployer'],
+            childStdout: [`${DEPLOY_CONTRACT_ID}\n`],
             environment: {
               PATH: '/usr/bin',
               HOME: '/home/fixture',
@@ -418,6 +422,7 @@ describe('deployment security regression suite', () => {
     it('accepts a Wasm artifact at exactly the maximum allowed size (128 KiB)', async () => {
       const result = await deploy({
         args: ['--network', 'testnet', '--source', 'deployer'],
+        childStdout: [`${DEPLOY_CONTRACT_ID}\n`],
         writeArtifact: (root) => {
           const path = artifactPath(root);
           mkdirSync(dirname(path), { recursive: true });
@@ -545,7 +550,7 @@ describe('deployment security regression suite', () => {
       const lines = SECRET_FIXTURE_LINES.map((line) => `${line}\n`);
       const result = await deploy({
         args: ['--network', 'testnet', '--source', 'deployer'],
-        childStdout: [...lines, 'CDEPLOYEDCONTRACTFIXTURE\n'],
+        childStdout: [...lines, `${DEPLOY_CONTRACT_ID}\n`],
         childStderr: lines,
       });
 
@@ -553,7 +558,7 @@ describe('deployment security regression suite', () => {
       expectNoSecrets(result.stdout);
       expectNoSecrets(result.stderr);
       expect(result.stdout).toContain(
-        '[stellar:deploy] CDEPLOYEDCONTRACTFIXTURE',
+        `[stellar:deploy] ${DEPLOY_CONTRACT_ID}`,
       );
     });
 

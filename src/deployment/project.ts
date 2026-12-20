@@ -1,4 +1,4 @@
-import {
+﻿import {
   accessSync,
   closeSync,
   constants,
@@ -38,6 +38,123 @@ export const WASM_HEADER_SIZE_BYTES = 8;
  * Standard WebAssembly binary magic bytes (`\0asm`).
  */
 export const WASM_MAGIC_BYTES = Buffer.from([0x00, 0x61, 0x73, 0x6d]);
+
+export const MAX_CONTRACT_SOURCE_DEPTH = 32;
+export const MAX_CONTRACT_SOURCE_ENTRIES = 4_096;
+
+function inspectSourceStat(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    ) {
+      return undefined;
+    }
+    throw new ValidationCliError(
+      'Contract source entries could not be inspected safely. Check file permissions and retry.',
+      { cause: error },
+    );
+  }
+}
+
+function sortedDirectoryEntries(
+  directory: string,
+  depth: number,
+  remaining: { count: number },
+): readonly Dirent[] {
+  let directoryStat: Stats;
+  try {
+    directoryStat = lstatSync(directory);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    ) {
+      return [];
+    }
+    throw new ValidationCliError(
+      'Contract source directories could not be inspected safely. Check directory permissions and retry.',
+      { cause: error },
+    );
+  }
+
+  if (directoryStat.isSymbolicLink() || !directoryStat.isDirectory()) {
+    return [];
+  }
+  if (depth > MAX_CONTRACT_SOURCE_DEPTH) {
+    throw new ValidationCliError(
+      `Contract source directories are nested more than ${MAX_CONTRACT_SOURCE_DEPTH} levels deep and cannot be inspected safely. Move nested sources closer to contracts/ and retry.`,
+    );
+  }
+
+  let entries: readonly Dirent[];
+  try {
+    entries = readdirSync(directory, { withFileTypes: true });
+  } catch (error) {
+    throw new ValidationCliError(
+      'Contract source directories could not be inspected safely. Check directory permissions and retry.',
+      { cause: error },
+    );
+  }
+
+  const sorted = [...entries].sort((left, right) =>
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  );
+  remaining.count += sorted.length;
+  if (remaining.count > MAX_CONTRACT_SOURCE_ENTRIES) {
+    throw new ValidationCliError(
+      `Contract source traversal exceeded the safe limit of ${MAX_CONTRACT_SOURCE_ENTRIES} entries. Remove generated or unrelated files from contracts/ and retry.`,
+    );
+  }
+  return sorted;
+}
+
+function collectContractSourceStats(projectRoot: string): readonly Stats[] {
+  const stats: Stats[] = [];
+  const manifestStat = inspectSourceStat(resolve(projectRoot, 'Cargo.toml'));
+  if (
+    manifestStat !== undefined &&
+    !manifestStat.isSymbolicLink() &&
+    manifestStat.isFile()
+  ) {
+    stats.push(manifestStat);
+  }
+
+  const remaining = { count: 0 };
+  const visit = (directory: string, depth: number): void => {
+    const entries = sortedDirectoryEntries(directory, depth, remaining);
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+      const entryPath = resolve(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(entryPath, depth + 1);
+        continue;
+      }
+      if (!entry.isFile()) {
+        continue;
+      }
+      const entryStat = inspectSourceStat(entryPath);
+      if (entryStat === undefined) {
+        throw new ValidationCliError(
+          'Contract source entries could not be inspected safely. Check file permissions and retry.',
+        );
+      }
+      if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+        continue;
+      }
+      stats.push(entryStat);
+    }
+  };
+
+  visit(resolve(projectRoot, 'contracts'), 0);
+  return stats;
+}
 
 /**
  * Canonical WebAssembly v1 header (`\0asm` followed by 32-bit LE version 1:
@@ -152,48 +269,6 @@ export function runDeploymentPreflight(
     passed: checks.every((check) => check.passed),
     checks,
   };
-}
-
-function readStat(path: string): Stats | undefined {
-  try {
-    return lstatSync(path);
-  } catch {
-    return undefined;
-  }
-}
-
-function collectContractSourceStats(projectRoot: string): readonly Stats[] {
-  const stats: Stats[] = [];
-  const manifestStat = readStat(resolve(projectRoot, 'Cargo.toml'));
-  if (manifestStat !== undefined) {
-    stats.push(manifestStat);
-  }
-
-  const visit = (directory: string): void => {
-    let entries: readonly Dirent[];
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      const entryPath = resolve(directory, entry.name);
-      if (entry.isDirectory()) {
-        visit(entryPath);
-        continue;
-      }
-      if (entry.isFile()) {
-        const entryStat = readStat(entryPath);
-        if (entryStat !== undefined) {
-          stats.push(entryStat);
-        }
-      }
-    }
-  };
-
-  visit(resolve(projectRoot, 'contracts'));
-  return stats;
 }
 
 function isCanonicalArtifactLocation(
@@ -489,6 +564,7 @@ export interface DeploymentOutput {
   readonly stdout: string;
   readonly stderr?: string;
   readonly exitCode?: number | null;
+  readonly truncated?: boolean;
 }
 
 /**
@@ -534,6 +610,12 @@ export function parseDeploymentOutput(
   if (exitCode === null) {
     throw new SubprocessCliError(
       "Development process 'stellar:deploy' terminated unexpectedly.",
+    );
+  }
+
+  if (typeof output !== 'string' && output.truncated === true) {
+    throw new SubprocessCliError(
+      'Deployment failed: Stellar CLI output exceeded the bounded capture limit.',
     );
   }
 

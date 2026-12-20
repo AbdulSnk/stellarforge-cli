@@ -280,7 +280,9 @@ describe('SW-161: deploy validation before subprocess side effects', () => {
         '--source',
         'deployer',
       ]);
-      await child.finish(0);
+      await child.finish(0, {
+        stdout: ['CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4\n'],
+      });
       await running;
 
       expect(order).toEqual(['config', 'preflight', 'plan', 'executor']);
@@ -317,7 +319,9 @@ describe('SW-161: deploy validation before subprocess side effects', () => {
         });
 
         const running = command.parseAsync(['node', 'deploy', ...args]);
-        await child.finish(0);
+        await child.finish(0, {
+          stdout: ['CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4\n'],
+        });
         await running;
 
         expect(executor).toHaveBeenCalledTimes(1);

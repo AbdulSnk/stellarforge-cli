@@ -1,8 +1,10 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ValidationCliError } from '../src/errors/errors.js';
+import { generateProjectFromTemplate } from '../src/generator/template-generation.js';
 import {
+  DESTINATION_ANCESTRY_ERROR,
   planProjectDestination,
   validateProjectInput,
   type DestinationFileSystem,
@@ -134,4 +136,93 @@ describe('generator destination containment', () => {
       planProjectDestination({ ...input, projectName: '.' }, emptyFileSystem),
     ).toThrow(ValidationCliError);
   });
+
+  it('fails closed when an existing destination ancestor cannot be canonicalized', () =>
+    withTempDirectory((root) => {
+      const fs: DestinationFileSystem = {
+        exists: () => true,
+        isDirectory: () => true,
+        entries: () => [],
+        realpath: () => {
+          throw Object.assign(new Error(`EACCES: ${root}`), {
+            code: 'EACCES',
+          });
+        },
+      };
+
+      let caught: unknown;
+      try {
+        planProjectDestination(validated(root, 'demo'), fs);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(ValidationCliError);
+      expect((caught as Error).message).toBe(DESTINATION_ANCESTRY_ERROR);
+      expect((caught as Error).message).not.toContain(root);
+      expect(existsSync(join(root, 'demo'))).toBe(false);
+    }));
+
+  it('allows a nonexistent destination when the nearest existing ancestor is verified', () =>
+    withTempDirectory((root) => {
+      const plan = planProjectDestination(validated(root, 'new-app'));
+
+      expect(plan.destination).toBe(join(resolve(root), 'new-app'));
+      expect(existsSync(plan.destination)).toBe(false);
+    }));
+
+  it('fails closed during generation when an existing ancestor cannot be canonicalized', () =>
+    withTempDirectory((root) => {
+      const templateRoot = join(root, 'template');
+      mkdirSync(join(templateRoot, 'src'), { recursive: true });
+      writeFileSync(
+        join(templateRoot, 'package.json'),
+        '{"name":"{{projectName}}"}\n',
+      );
+      writeFileSync(
+        join(templateRoot, 'src', 'index.ts'),
+        'export const app = "{{projectName}}";\n',
+      );
+      const destination = join(root, 'demo-app');
+      const resolvedRoot = resolve(root);
+
+      let caught: unknown;
+      try {
+        generateProjectFromTemplate(
+          {
+            input: {
+              projectName: 'demo-app',
+              cwd: root,
+              templateId: 'basic-app',
+            },
+            destination: { projectName: 'demo-app', destination },
+            template: { templateId: 'basic-app' },
+          },
+          {
+            templateRoot,
+            fileSystem: {
+              exists: () => true,
+              realpath: (path) => {
+                if (path === resolvedRoot) {
+                  return resolvedRoot;
+                }
+                throw Object.assign(new Error(`EACCES: ${path}`), {
+                  code: 'EACCES',
+                });
+              },
+            },
+          },
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(ValidationCliError);
+      expect((caught as Error).message).toBe(DESTINATION_ANCESTRY_ERROR);
+      expect((caught as Error).message).not.toContain(root);
+      expect(existsSync(destination)).toBe(false);
+      expect(
+        readdirSync(root).filter((name) => name.startsWith('.stellarforge-')),
+      ).toEqual([]);
+    }));
 });

@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { TextDecoder } from 'node:util';
 import {
   resolveProjectConfig,
   type ProjectConfigOverrides,
@@ -48,6 +49,76 @@ interface DeployCommandFlags {
   readonly preflight?: boolean;
 }
 
+/** Maximum UTF-8 bytes retained from each deployment child stream. */
+export const MAX_DEPLOY_OUTPUT_STREAM_BYTES = 256 * 1024;
+export const MAX_DEPLOY_OUTPUT_BYTES = MAX_DEPLOY_OUTPUT_STREAM_BYTES;
+
+const deployOutputDecoder = new TextDecoder('utf-8');
+
+function trimIncompleteUtf8(buffer: Buffer): Buffer {
+  const length = buffer.length;
+  if (length === 0) return buffer;
+
+  let index = length - 1;
+  let continuation = 0;
+  while (index >= 0 && (buffer[index]! & 0xc0) === 0x80 && continuation < 3) {
+    index -= 1;
+    continuation += 1;
+  }
+  if (index < 0) return buffer;
+
+  const lead = buffer[index]!;
+  let expected = 1;
+  if ((lead & 0x80) === 0) expected = 1;
+  else if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  else expected = 1;
+
+  if (length - index < expected) {
+    return buffer.subarray(0, index);
+  }
+  return buffer;
+}
+
+class BoundedDeployOutputCapture {
+  private readonly chunks: Buffer[] = [];
+  private bytes = 0;
+  private truncated = false;
+
+  constructor(
+    private readonly limit: number = MAX_DEPLOY_OUTPUT_STREAM_BYTES,
+  ) {}
+
+  append(chunk: unknown): void {
+    const buffer = Buffer.isBuffer(chunk)
+      ? chunk
+      : Buffer.from(String(chunk), 'utf8');
+    if (this.bytes >= this.limit) {
+      if (buffer.length > 0) this.truncated = true;
+      return;
+    }
+
+    const remaining = this.limit - this.bytes;
+    const slice =
+      buffer.length > remaining ? buffer.subarray(0, remaining) : buffer;
+    if (slice.length > 0) {
+      this.chunks.push(slice);
+      this.bytes += slice.length;
+    }
+    if (buffer.length > slice.length) this.truncated = true;
+  }
+
+  snapshot(): { readonly text: string; readonly truncated: boolean } {
+    const buffer = Buffer.concat(this.chunks, this.bytes);
+    const safe = this.truncated ? trimIncompleteUtf8(buffer) : buffer;
+    return {
+      text: deployOutputDecoder.decode(safe),
+      truncated: this.truncated,
+    };
+  }
+}
+
 function isCancellationError(error: unknown): boolean {
   if (error instanceof CancellationCliError) {
     return true;
@@ -68,7 +139,7 @@ export function createDeployCommand(
     resolveConfig = resolveProjectConfig,
     resolvePlan = resolveTestnetDeploymentPlan,
     runPreflight = runDeploymentPreflight,
-    validateDeployment,
+    validateDeployment = true,
   } = options;
 
   return new Command('deploy')
@@ -141,9 +212,9 @@ export function createDeployCommand(
 
       output.info('Deploying smart contract to Stellar Testnet.');
 
-      let capturedStdout = '';
-      let capturedStderr = '';
-      let childExitCode: number | null = 0;
+      const stdoutCapture = new BoundedDeployOutputCapture();
+      const stderrCapture = new BoundedDeployOutputCapture();
+      let childExitCode: number | null = null;
 
       let effectiveSpawnProcess: DevProcessSpawner | undefined =
         options.spawnProcess;
@@ -152,10 +223,10 @@ export function createDeployCommand(
         effectiveSpawnProcess = (spec, env) => {
           const child = baseSpawner(spec, env);
           child.stdout.on('data', (chunk) => {
-            capturedStdout += String(chunk);
+            stdoutCapture.append(chunk);
           });
           child.stderr.on('data', (chunk) => {
-            capturedStderr += String(chunk);
+            stderrCapture.append(chunk);
           });
           child.once('exit', (code) => {
             childExitCode = code;
@@ -184,14 +255,17 @@ export function createDeployCommand(
       }
 
       if (validateDeployment) {
+        const stdout = stdoutCapture.snapshot();
+        const stderr = stderrCapture.snapshot();
         const validator =
           typeof validateDeployment === 'function'
             ? validateDeployment
             : validateDeploymentOutput;
         validator({
-          stdout: capturedStdout,
-          stderr: capturedStderr,
+          stdout: stdout.text,
+          stderr: stderr.text,
           exitCode: childExitCode,
+          truncated: stdout.truncated || stderr.truncated,
         });
       }
     });
