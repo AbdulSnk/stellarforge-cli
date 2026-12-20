@@ -19,6 +19,7 @@ import type {
 import { DIAGNOSTIC_SCHEMA_VERSION } from '../diagnostics/types.js';
 import { EXIT_CODES } from '../errors/errors.js';
 import { TerminalOutput } from '../output/terminal.js';
+import { redactSecretLikeText } from '../output/redaction.js';
 
 export interface DoctorCommandOptions {
   readonly checks?: readonly DiagnosticCheck[];
