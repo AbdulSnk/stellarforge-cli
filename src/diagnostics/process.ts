@@ -330,9 +330,7 @@ export const runCommand: RunCommand = (
         stdout,
         stderr,
         error: Object.assign(
-          new Error(
-            `Command timed out after ${boundedTimeoutMs}ms`,
-          ),
+          new Error(`Command timed out after ${boundedTimeoutMs}ms`),
           { code: 'ETIMEDOUT' },
         ),
       };

@@ -1,8 +1,16 @@
 import { Buffer } from 'node:buffer';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
-import { extname, resolve } from 'node:path';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { URL } from 'node:url';
 import { TextDecoder } from 'node:util';
 
@@ -48,6 +56,148 @@ const MAINNET_ENDPOINT_HOSTS = new Set([
   'horizon-mainnet.stellar.org',
   'soroban-mainnet.stellar.org',
 ]);
+const STATIC_ASSET_OPEN_FLAGS =
+  constants.O_RDONLY |
+  (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
+const STATIC_ASSET_FS = {
+  close: closeSync,
+  fstat: fstatSync,
+  lstat: lstatSync,
+  open: openSync,
+  read: readFileSync,
+  realpath: realpathSync,
+};
+
+function isPathContained(rootPath, targetPath) {
+  const relativePath = relative(rootPath, targetPath);
+  return (
+    relativePath === '' ||
+    (relativePath !== '..' &&
+      !relativePath.startsWith(`..${sep}`) &&
+      !isAbsolute(relativePath))
+  );
+}
+
+function isSamePath(leftPath, rightPath) {
+  return (
+    relative(leftPath, rightPath) === '' &&
+    relative(rightPath, leftPath) === ''
+  );
+}
+
+function hasSameFileIdentity(left, right) {
+  // Node's Windows lstat/fstat file IDs are not consistently comparable.
+  return (
+    globalThis.process.platform === 'win32' ||
+    (left.dev === right.dev && left.ino === right.ino)
+  );
+}
+
+function readStaticAsset(staticDir, relativeAssetPath, fileSystem) {
+  let descriptor;
+  try {
+    const rootEntry = fileSystem.lstat(staticDir);
+    if (rootEntry.isSymbolicLink() || !rootEntry.isDirectory()) {
+      return undefined;
+    }
+
+    const rootPath = fileSystem.realpath(staticDir);
+    const canonicalRootEntry = fileSystem.lstat(rootPath);
+    if (
+      canonicalRootEntry.isSymbolicLink() ||
+      !canonicalRootEntry.isDirectory() ||
+      !hasSameFileIdentity(rootEntry, canonicalRootEntry)
+    ) {
+      return undefined;
+    }
+
+    const targetPath = resolve(rootPath, relativeAssetPath);
+    if (
+      !isPathContained(rootPath, targetPath) ||
+      isSamePath(rootPath, targetPath)
+    ) {
+      return undefined;
+    }
+
+    const inspectedEntries = [
+      { path: rootPath, metadata: canonicalRootEntry },
+    ];
+    const targetParts = relative(rootPath, targetPath).split(sep);
+    let currentPath = rootPath;
+    for (let index = 0; index < targetParts.length; index += 1) {
+      currentPath = resolve(currentPath, targetParts[index]);
+      const metadata = fileSystem.lstat(currentPath);
+      const isFile = index === targetParts.length - 1;
+      if (
+        metadata.isSymbolicLink() ||
+        (isFile ? !metadata.isFile() : !metadata.isDirectory())
+      ) {
+        return undefined;
+      }
+      inspectedEntries.push({ path: currentPath, metadata });
+    }
+
+    const canonicalTarget = fileSystem.realpath(targetPath);
+    if (!isPathContained(rootPath, canonicalTarget)) {
+      return undefined;
+    }
+
+    descriptor = fileSystem.open(canonicalTarget, STATIC_ASSET_OPEN_FLAGS);
+    const openedFile = fileSystem.fstat(descriptor);
+    if (
+      !openedFile.isFile() ||
+      !hasSameFileIdentity(
+        inspectedEntries[inspectedEntries.length - 1].metadata,
+        openedFile,
+      )
+    ) {
+      return undefined;
+    }
+
+    const currentRoot = fileSystem.lstat(staticDir);
+    if (
+      currentRoot.isSymbolicLink() ||
+      !currentRoot.isDirectory() ||
+      !hasSameFileIdentity(rootEntry, currentRoot) ||
+      !isSamePath(fileSystem.realpath(staticDir), rootPath)
+    ) {
+      return undefined;
+    }
+
+    for (let index = 0; index < inspectedEntries.length; index += 1) {
+      const entry = inspectedEntries[index];
+      const currentEntry = fileSystem.lstat(entry.path);
+      const isFile = index === inspectedEntries.length - 1;
+      if (
+        currentEntry.isSymbolicLink() ||
+        (isFile ? !currentEntry.isFile() : !currentEntry.isDirectory()) ||
+        !hasSameFileIdentity(entry.metadata, currentEntry)
+      ) {
+        return undefined;
+      }
+    }
+
+    const currentTarget = fileSystem.realpath(targetPath);
+    const currentFile = fileSystem.lstat(canonicalTarget);
+    if (
+      !isPathContained(rootPath, currentTarget) ||
+      !isSamePath(canonicalTarget, currentTarget) ||
+      currentFile.isSymbolicLink() ||
+      !currentFile.isFile() ||
+      !hasSameFileIdentity(openedFile, currentFile)
+    ) {
+      return undefined;
+    }
+
+    return fileSystem.read(descriptor);
+  } catch {
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) {
+      fileSystem.close(descriptor);
+    }
+  }
+}
 
 export class BackendConfigurationError extends Error {
   constructor(message) {
@@ -323,14 +473,16 @@ export function createRequestHandler(
   env = globalThis.process.env,
   options = {},
 ) {
-  const maxBodyBytes = Number.isFinite(options.maxBodyBytes)
-    ? options.maxBodyBytes
-    : MAX_REQUEST_BODY_BYTES;
+  const maxBodyBytes =
+    Number.isInteger(options.maxBodyBytes) && options.maxBodyBytes > 0
+      ? options.maxBodyBytes
+      : MAX_REQUEST_BODY_BYTES;
 
   const staticDir = resolve(
     options.staticDir ??
       resolve(import.meta.dirname, '..', '..', 'frontend', 'src'),
   );
+  const staticFileSystem = options.staticFs ?? STATIC_ASSET_FS;
 
   // Build the route table on a null prototype so route lookup can never
   // resolve inherited Object.prototype members (e.g. `/constructor`,
@@ -432,19 +584,17 @@ export function createRequestHandler(
 
       if (relativeAssetPath.length > 0) {
         const targetPath = resolve(staticDir, relativeAssetPath);
-        const isContained =
-          targetPath.startsWith(staticDir + '/') ||
-          targetPath.startsWith(staticDir + '\\') ||
-          targetPath === staticDir;
-
         const ext = extname(targetPath).toLowerCase();
         const contentType = STATIC_MIME_TYPES[ext];
 
-        if (isContained && contentType && existsSync(targetPath)) {
+        if (contentType) {
           try {
-            const stat = statSync(targetPath);
-            if (stat.isFile()) {
-              const content = readFileSync(targetPath);
+            const content = readStaticAsset(
+              staticDir,
+              relativeAssetPath,
+              staticFileSystem,
+            );
+            if (content !== undefined) {
               sendResponse(
                 response,
                 200,

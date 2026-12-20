@@ -460,7 +460,7 @@ test('readiness stays unavailable and does not expose internal error details on 
 test('timeout followed by late initialization rejection logs only one generic failure', async () => {
   let rejectInitialization;
   const errors = [];
-  const server = createApiServer(
+  createApiServer(
     { STELLAR_NETWORK: 'TESTNET' },
     {
       initialize: () =>
@@ -736,6 +736,150 @@ test('malformed, oversized, and multi-value correlation ids are replaced', async
       /^[0-9a-f-]{36}$/,
     );
     await repeated.json();
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('secret-like correlation ids are replaced and never reflected in headers or logs', async () => {
+  const lines = [];
+  const server = createApiServer(
+    {},
+    { logger: { info: (line) => lines.push(line) } },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+
+    // Test cases: secret-like patterns that should be replaced
+    // All must pass CORRELATION_ID_PATTERN: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$
+    const secretLikeIds = [
+      // OAuth/Bearer tokens
+      'bearer_eyjhbgcioisij',
+      'bearer_sk_test_1234',
+
+      // API keys (Stripe pattern)
+      'sk_test_51h9hkfbz3bwbyu6w',
+      'pk_live_51h9hkfbz3bwbyu6w',
+
+      // General API key patterns
+      'api_key_1234567890abc',
+      'api-secret-xyz123abc',
+
+      // OAuth flows
+      'access_token_1234567890abcd',
+      'client_secret_abcdefgh1234567',
+      'refresh_token-xyz123abc456def',
+
+      // AWS credentials
+      'aws_access_key_id_1234',
+      'aws-secret-access-key',
+
+      // GitHub tokens
+      'ghp_1234567890abcdefghijk1234567',
+      'ghs_1234567890abcdefghijk1234567',
+      'ghu_1234567890abcdefghijk1234567',
+      'gho_1234567890abcdefghijk1234567',
+
+      // Slack tokens
+      'xoxb-1234567890123-1234567890-ab',
+      'xoxp-1234567890123-1234567890-ab',
+
+      // Stellar StrKeys (truncated to fit pattern length)
+      'SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      'GBUQWP3BOUZX34ULNQG23RQ6F4BVWCI',
+      'TBGAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    ];
+
+    for (const secretId of secretLikeIds) {
+      lines.length = 0; // Clear logs
+
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { headers: { 'x-correlation-id': secretId } },
+      );
+
+      // Should be replaced with a UUID
+      const responseId = response.headers.get(CORRELATION_ID_HEADER);
+      assert.match(
+        responseId,
+        /^[0-9a-f-]{36}$/,
+        `expected UUID for secret-like ID: ${secretId}`,
+      );
+      assert.notEqual(
+        responseId,
+        secretId,
+        `secret-like ID should not be reused: ${secretId}`,
+      );
+
+      // Secret value must not appear in response headers
+      assert.doesNotMatch(
+        JSON.stringify(response.headers),
+        new RegExp(secretId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+        `secret ID should not appear in response headers: ${secretId}`,
+      );
+
+      await response.json();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Secret value must not appear in logs
+      if (lines.length > 0) {
+        assert.doesNotMatch(
+          lines[0],
+          new RegExp(secretId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+          `secret ID should not appear in logs: ${secretId}`,
+        );
+      }
+    }
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('ordinary trace ids and uuids are safely reused', async () => {
+  const ordinaryIds = [
+    'trace-123',
+    'request.abc123',
+    'span-id-456',
+    '123-456-789',
+    'client_request_xyz',
+    'trace_id_v1',
+    'd4a5c6e7-b8f9-4a2d-9e1c-7f5b3a1d8c9e', // UUID format is safe
+  ];
+
+  const server = createApiServer({});
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+
+    for (const id of ordinaryIds) {
+      const response = await globalThis.fetch(
+        `http://127.0.0.1:${port}/health`,
+        { headers: { 'x-correlation-id': id } },
+      );
+
+      const responseId = response.headers.get(CORRELATION_ID_HEADER);
+      assert.equal(
+        responseId,
+        id,
+        `ordinary trace ID should be reused: ${id}`,
+      );
+      assert.equal(
+        response.headers.get(REQUEST_ID_HEADER),
+        id,
+        `request ID should match correlation ID: ${id}`,
+      );
+
+      await response.json();
+    }
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));

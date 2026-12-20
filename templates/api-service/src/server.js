@@ -36,21 +36,6 @@ export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 // cannot disable the intended memory boundary.
 export const MAX_CONFIGURABLE_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
 
-function resolveMaxBodyBytes(options) {
-  const requested = options.maxBodyBytes;
-  if (
-    typeof requested === 'number' &&
-    Number.isFinite(requested) &&
-    Number.isInteger(requested) &&
-    requested > 0
-  ) {
-    return Math.min(requested, MAX_CONFIGURABLE_REQUEST_BODY_BYTES);
-  }
-  // Zero, negative, fractional, non-finite, and non-number values fall back
-  // to the documented default.
-  return MAX_REQUEST_BODY_BYTES;
-}
-
 export const CORRELATION_ID_HEADER = 'x-correlation-id';
 export const REQUEST_ID_HEADER = 'x-request-id';
 
@@ -69,6 +54,41 @@ const CORRELATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const METHOD_PATTERN = /^[A-Z]{1,10}$/;
 const SAFE_LOG_PATHS = new Set(['/health', '/ready', '/stellar/network']);
 
+// Secret-like patterns that should not be reused as correlation IDs
+const SECRET_PATTERNS = [
+  /^bearer[_\s]?/i, // OAuth bearer tokens
+  /^(sk|pk|api)[_-]/i, // API keys (Stripe: sk_, pk_; general: api_)
+  /^(dAPI|SA|public)[-_]/i, // Secret key indicators (dAPI, SA, public)
+  /^(client_secret|access_token|refresh_token|token)[_-]/i, // OAuth flows
+  /^aws[_-]/i, // AWS credentials
+  /^ghp_|^gho_|^ghu_|^ghs_|^ghu_/i, // GitHub tokens
+  /^sl[ao]_/i, // Slack tokens (xoxb, xoxp prefixes via general pattern)
+  /^xox[bapsr]-/i, // Slack tokens (more explicit)
+  /^[SGT][A-Z0-9]{30,}$/, // Stellar StrKeys (account, public, test keys - typically 32-56 chars)
+];
+
+// Check if a correlation ID looks like it could contain secrets
+function isSafeCorrelationId(value) {
+  if (typeof value !== 'string' || !CORRELATION_ID_PATTERN.test(value)) {
+    return false;
+  }
+
+  // Reject values matching known secret patterns
+  if (SECRET_PATTERNS.some((pattern) => pattern.test(value))) {
+    return false;
+  }
+
+  // Reject values that are too high-entropy (more than half non-alphanumeric)
+  // This catches random-looking base64 or hex strings that could be tokens
+  const nonAlphanumeric = (value.match(/[._:-]/g) || []).length;
+  if (nonAlphanumeric > 0 && nonAlphanumeric / value.length > 0.5) {
+    // High proportion of special chars suggests encoded data
+    return false;
+  }
+
+  return true;
+}
+
 export const BASELINE_SECURITY_HEADERS = Object.freeze({
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
@@ -76,7 +96,7 @@ export const BASELINE_SECURITY_HEADERS = Object.freeze({
 });
 
 export function resolveCorrelationId(value) {
-  if (typeof value === 'string' && CORRELATION_ID_PATTERN.test(value)) {
+  if (isSafeCorrelationId(value)) {
     return value;
   }
 
@@ -89,17 +109,6 @@ export function isJsonContentType(value) {
   }
 
   return value.split(';', 1)[0].trim().toLowerCase() === 'application/json';
-}
-
-function hasRequestBody(request) {
-  const contentLengthHeader = request.headers?.['content-length'];
-
-  if (contentLengthHeader !== undefined) {
-    const contentLength = Number(contentLengthHeader);
-    return Number.isFinite(contentLength) && contentLength > 0;
-  }
-
-  return request.headers?.['transfer-encoding'] !== undefined;
 }
 
 // Reject a limit that is not a finite positive integer before any request data
@@ -301,7 +310,6 @@ export function createRequestHandler(
       ? options.initialize
       : () => Promise.resolve();
   const logger = options.logger ?? globalThis.console;
-  const maxBodyBytes = resolveMaxBodyBytes(options);
 
   const state = { status: 'initializing' }; // 'initializing' | 'ready' | 'unavailable'
   let config;

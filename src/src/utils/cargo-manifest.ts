@@ -19,15 +19,11 @@ export function inspectCargoManifest(
   try {
     stats = lstatSync(manifestPath);
   } catch (error) {
-    if (
-      error instanceof Error &&
-      'code' in error &&
-      error.code === 'ENOENT'
-    ) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
       return { status: 'missing' };
     }
 
-    throw new Error('Unable to inspect Cargo.toml.');
+    throw new Error('Unable to inspect Cargo.toml.', { cause: error });
   }
 
   if (stats.isSymbolicLink()) {
@@ -45,9 +41,7 @@ export function inspectCargoManifest(
   return { status: 'regular-file' };
 }
 
-export function assertValidCargoManifest(
-  projectRoot: string,
-): boolean {
+export function assertValidCargoManifest(projectRoot: string): boolean {
   const result = inspectCargoManifest(projectRoot);
 
   if (result.status === 'invalid') {

@@ -230,10 +230,16 @@ function assertRegularPackageJson(metadata: Stats): void {
  * Inspects the manifest entry without following links. Returns false only when
  * no entry exists; every other non-regular entry is rejected before its
  * contents can be read.
+ *
+ * This check is advisory only (it decides which error message to show, "no
+ * package.json" vs. a content error) and is not itself the security boundary:
+ * `readPackageJsonManifest` -> `readManifestSnapshot` independently re-opens
+ * the path with a no-follow flag and binds the opened descriptor to the
+ * inspected entry (device/inode on POSIX, a post-open re-lstat on platforms
+ * where that identity is unreliable) before reading. A path substituted
+ * between this check and that read is therefore still rejected, not read.
  */
-function inspectPackageJsonMetadata(
-  packagePath: string,
-): Stats | undefined {
+function inspectPackageJsonMetadata(packagePath: string): Stats | undefined {
   let metadata: Stats;
   try {
     metadata = lstatSync(packagePath);
@@ -321,7 +327,11 @@ function readProjectPackage(projectRoot: string): ProjectPackage {
   return readPackageJsonManifest(packagePath) as ProjectPackage;
 }
 
-export const SUPPORTED_DEVELOPMENT_SCRIPTS = ['dev', 'start', 'start:backend'] as const;
+export const SUPPORTED_DEVELOPMENT_SCRIPTS = [
+  'dev',
+  'start',
+  'start:backend',
+] as const;
 
 export function findSupportedDevelopmentScript(
   scripts: Record<string, unknown>,

@@ -23,9 +23,7 @@ function abort(): never {
 }
 
 function isWhitespace(char: string | undefined): boolean {
-  return (
-    char === ' ' || char === '\t' || char === '\n' || char === '\r'
-  );
+  return char === ' ' || char === '\t' || char === '\n' || char === '\r';
 }
 
 function skipWhitespace(raw: string, index: number): number {

@@ -21,13 +21,12 @@ export interface DiagnosticRunOptions {
   readonly now?: () => number;
 }
 
-type DiagnosticRunConfiguration =
-  | DiagnosticRunOptions
-  | number;
+type DiagnosticRunConfiguration = DiagnosticRunOptions | number;
 
-function normalizeBudget(
-  options: DiagnosticRunConfiguration,
-): { budgetMs: number; now: () => number } {
+function normalizeBudget(options: DiagnosticRunConfiguration): {
+  budgetMs: number;
+  now: () => number;
+} {
   if (typeof options === 'number') {
     return {
       budgetMs: Number.isFinite(options)
@@ -37,7 +36,8 @@ function normalizeBudget(
     };
   }
 
-  const configured = options.totalTimeoutMs ??
+  const configured =
+    options.totalTimeoutMs ??
     options.totalBudgetMs ??
     options.budgetMs ??
     options.wallClockBudgetMs ??
@@ -57,7 +57,8 @@ function timedOutCheckResult(check: DiagnosticCheck): DiagnosticResult {
     label: check.label,
     status: 'fail',
     message: 'Diagnostic timed out before it could complete.',
-    remediation: 'Retry the doctor diagnostic with a responsive command environment.',
+    remediation:
+      'Retry the doctor diagnostic with a responsive command environment.',
   };
 }
 

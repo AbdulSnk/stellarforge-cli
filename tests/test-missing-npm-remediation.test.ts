@@ -59,7 +59,7 @@ describe('test workflow package-manager remediation (SW-157)', () => {
     expect(error).toBeInstanceOf(SubprocessCliError);
     const message = (error as SubprocessCliError).userMessage;
     expect(message).toContain('Unable to find npm or its supported launcher');
-    expect(message).toContain('>=22.13.0 <25');
+    expect(message).toContain('>=22.13.0 <23 or >=24.0.0 <25');
     expect(message).toContain('>=10.9.0');
     expect(message).not.toContain('exited unexpectedly');
     expect(message).not.toContain('SECRET_TOKEN');
@@ -82,7 +82,7 @@ describe('test workflow package-manager remediation (SW-157)', () => {
     expect(error).toBeInstanceOf(SubprocessCliError);
     const message = (error as SubprocessCliError).userMessage;
     expect(message).toContain('could not be executed');
-    expect(message).toContain('>=22.13.0 <25');
+    expect(message).toContain('>=22.13.0 <23 or >=24.0.0 <25');
     expect(message).toContain('>=10.9.0');
     expect(message).not.toContain('SECRET_TOKEN');
   });
