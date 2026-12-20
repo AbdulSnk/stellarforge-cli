@@ -509,117 +509,134 @@ export function createRequestHandler(
     },
     options.routes,
   );
+ 
+return async (request, response) => {
+  const method = request.method ?? 'GET';
 
-  return async (request, response) => {
-    const method = request.method ?? 'GET';
+  let pathname: string;
 
-    let pathname;
-    try {
-      const parsedUrl = new URL(
-        request.url ?? '/',
-        `http://${request.headers.host ?? '127.0.0.1'}`,
+  try {
+    const requestUrl = new URL(
+      request.url ?? '/',
+      `http://${request.headers.host ?? '127.0.0.1'}`,
+    );
+
+    pathname = requestUrl.pathname;
+  } catch {
+    // Reject malformed request targets and invalid Host headers.
+    sendJson(response, 400, { error: 'bad_request' });
+    return;
+  }
+
+  // Reject requests that exceed the configured body size limit.
+  const contentLengthHeader = request.headers['content-length'];
+
+  if (contentLengthHeader !== undefined) {
+    const contentLength = Number.parseInt(contentLengthHeader, 10);
+
+    if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+      sendJson(response, 413, { error: 'payload_too_large' });
+      request.destroy();
+      return;
+    }
+  }
+
+  // Handle registered API routes.
+  const route = Object.hasOwn(routes, pathname)
+    ? routes[pathname]
+    : undefined;
+
+  if (route) {
+    if (!route.methods.includes(method)) {
+      sendJson(
+        response,
+        405,
+        { error: 'method_not_allowed' },
+        { allow: route.methods.join(', ') },
       );
-      pathname = parsedUrl.pathname;
+      return;
+    }
+
+    if (method === 'HEAD') {
+      sendResponse(response, 200, {
+        'content-type': 'application/json',
+      });
+      return;
+    }
+
+    try {
+      await route.handler(request, response);
     } catch {
-      // A malformed request target (including an invalid Host header) must
-      // produce a deterministic response, never an unhandled rejection.
-      sendJson(response, 400, { error: 'bad_request' });
-      return;
-    }
-
-    // Reject early if declared Content-Length exceeds max limit
-    const contentLengthHeader = request.headers['content-length'];
-    if (contentLengthHeader !== undefined) {
-      const contentLength = Number.parseInt(contentLengthHeader, 10);
-      if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
-        sendJson(response, 413, { error: 'payload_too_large' });
-        request.destroy();
-        return;
-      }
-    }
-
-    const route = Object.hasOwn(routes, pathname) ? routes[pathname] : undefined;
-    if (route) {
-      if (!route.methods.includes(method)) {
-        sendJson(
-          response,
-          405,
-          { error: 'method_not_allowed' },
-          { allow: route.methods.join(', ') },
-        );
+      // Avoid exposing internal errors or sensitive information.
+      if (response.destroyed || response.writableEnded) {
         return;
       }
 
-      if (method === 'HEAD') {
-        sendResponse(response, 200, { 'content-type': 'application/json' });
+      if (response.headersSent) {
+        response.destroy();
         return;
       }
 
-      try {
-        await route.handler(request, response);
-      } catch {
-        // Never serialize thrown errors: they may contain secrets or internals.
-        if (response.destroyed || response.writableEnded) {
-          return;
-        }
-        if (response.headersSent) {
-          response.destroy();
-          return;
-        }
+      const isHealthRoute = pathname === '/health';
 
-        if (pathname === '/health') {
-          sendJson(response, 503, createHealthUnavailablePayload());
-        } else {
-          sendJson(response, 500, { error: 'internal_error' });
-        }
+      if (isHealthRoute) {
+        sendJson(response, 503, createHealthUnavailablePayload());
+        return;
       }
-      return;
+
+      sendJson(response, 500, { error: 'internal_error' });
     }
 
-    // Static asset fallback for GET/HEAD
-    if (method === 'GET' || method === 'HEAD') {
-      const relativeAssetPath = pathname.startsWith('/')
-        ? pathname.slice(1)
-        : pathname;
+    return;
+  }
 
-      if (relativeAssetPath.length > 0) {
-        const targetPath = resolve(staticDir, relativeAssetPath);
-        const ext = extname(targetPath).toLowerCase();
-        const contentType = STATIC_MIME_TYPES[ext];
+  // Serve static assets for GET and HEAD requests.
+  if (method === 'GET' || method === 'HEAD') {
+    const relativeAssetPath = pathname.startsWith('/')
+      ? pathname.slice(1)
+      : pathname;
 
-        if (contentType) {
-          try {
-            const content = readStaticAsset(
-              staticDir,
-              relativeAssetPath,
-              staticFileSystem,
+    if (relativeAssetPath.length > 0) {
+      const targetPath = resolve(staticDir, relativeAssetPath);
+      const extension = extname(targetPath).toLowerCase();
+      const contentType = STATIC_MIME_TYPES[extension];
+
+      if (contentType) {
+        try {
+          const content = readStaticAsset(
+            staticDir,
+            relativeAssetPath,
+            staticFileSystem,
+          );
+
+          if (content !== undefined) {
+            sendResponse(
+              response,
+              200,
+              {
+                'content-type': contentType,
+                'cache-control': 'no-cache',
+              },
+              method === 'HEAD' ? undefined : content,
             );
-            if (content !== undefined) {
-              sendResponse(
-                response,
-                200,
-                {
-                  'content-type': contentType,
-                  'cache-control': 'no-cache',
-                },
-                method === 'HEAD' ? undefined : content,
-              );
-              return;
-            }
-          } catch {
-            // Fall through to 404
+            return;
           }
+        } catch {
+          // Missing or inaccessible assets fall through to 404.
         }
       }
     }
+  }
 
-    sendJson(response, 404, { error: 'not_found' });
-  };
-}
+  // No matching route or static asset was found.
+  sendJson(response, 404, { error: 'not_found' });
+};
 
 export function createBackendServer(
   env = globalThis.process.env,
   options = {},
 ) {
-  return createServer(createRequestHandler(env, options));
+  const requestHandler = createRequestHandler(env, options);
+
+  return createServer(requestHandler);
 }
