@@ -384,7 +384,6 @@ function checkPackageJsonScriptsTest(
   );
 }
 
-
 function checkPackageJsonScriptsDev(
   context: ProjectValidationContext,
 ): ProjectValidationFinding {
@@ -520,7 +519,7 @@ function checkCargoTomlParseable(
     if (line.length === 0 || line.startsWith('#')) continue;
     if (line.startsWith('[')) {
       // table header: [name] or [a.b] or [[array]]
-      if (!/^\[\[?[A-Za-z0-9_.\"'-]+\]\]?(?:\s*#.*)?$/.test(line)) {
+      if (!/^\[\[?[A-Za-z0-9_."'-]+\]\]?(?:\s*#.*)?$/.test(line)) {
         return finding(
           PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
           'cargo-manifest',
@@ -534,10 +533,13 @@ function checkCargoTomlParseable(
       continue;
     }
     // key/value or dotted key assignment (minimal structural validation)
-    if (!/^[A-Za-z0-9_.\"'-]+\s*=/.test(line) && !/^[A-Za-z0-9_.\"'-]+\s*=/.test(line)) {
+    if (
+      !/^[A-Za-z0-9_."'-]+\s*=/.test(line) &&
+      !/^[A-Za-z0-9_."'-]+\s*=/.test(line)
+    ) {
       // allow multiline continuation lines that are part of strings/arrays/tables by being permissive
       // but reject lines that clearly are not assignments, headers, or comments.
-      if (/^[A-Za-z0-9_.\"'-]+\s*$/.test(line)) {
+      if (/^[A-Za-z0-9_."'-]+\s*$/.test(line)) {
         return finding(
           PROJECT_VALIDATION_CHECK_IDS.cargoTomlParseable,
           'cargo-manifest',

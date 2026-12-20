@@ -64,9 +64,7 @@ function writeTestManifestOfSize(root: string, size: number): string {
 
 function packageJsonWithBytes(bytes: readonly number[]): Buffer {
   return Buffer.concat([
-    Buffer.from(
-      '{"name":"demo","scripts":{"test":"vitest run"},"note":"',
-    ),
+    Buffer.from('{"name":"demo","scripts":{"test":"vitest run"},"note":"'),
     Buffer.from(bytes),
     Buffer.from('"}'),
   ]);
@@ -402,17 +400,19 @@ describe('project test workflow resolution', () => {
     ['malformed leading byte', [0xff]],
     ['malformed continuation byte', [0x80]],
     ['truncated multi-byte sequence', [0xe2, 0x82]],
-  ])('rejects package.json with %s before selecting the test script', (_name, bytes) =>
-    withTempDirectory((root) => {
-      writeFileSync(join(root, 'package.json'), packageJsonWithBytes(bytes));
+  ])(
+    'rejects package.json with %s before selecting the test script',
+    (_name, bytes) =>
+      withTempDirectory((root) => {
+        writeFileSync(join(root, 'package.json'), packageJsonWithBytes(bytes));
 
-      const message = captureValidationMessage(() =>
-        resolveTestProcessPlan(root),
-      );
-      expect(message).toContain('package.json is not valid UTF-8');
-      expect(message).not.toContain(root);
-      expect(message).not.toContain('vitest run');
-    }),
+        const message = captureValidationMessage(() =>
+          resolveTestProcessPlan(root),
+        );
+        expect(message).toContain('package.json is not valid UTF-8');
+        expect(message).not.toContain(root);
+        expect(message).not.toContain('vitest run');
+      }),
   );
 
   it.each([

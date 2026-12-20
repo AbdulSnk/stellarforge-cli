@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { startBackend } from '../src/start.js';
 import {
@@ -16,6 +31,54 @@ import {
   MAX_REQUEST_BODY_BYTES,
   validateBackendConfig,
 } from '../src/server.js';
+
+async function withTemporaryDirectory(callback) {
+  const root = mkdtempSync(join(tmpdir(), 'stellarforge-static-test-'));
+  try {
+    return await callback(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function serveStaticPath(staticDir, pathname, method = 'GET', staticFs) {
+  const options = { staticDir };
+  if (staticFs) {
+    options.staticFs = staticFs;
+  }
+  const server = createBackendServer({ STELLAR_NETWORK: 'TESTNET' }, options);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    return await globalThis.fetch(
+      `http://127.0.0.1:${address.port}${pathname}`,
+      { method },
+    );
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+}
+
+function createSymlinkOrSkip(context, target, link, type) {
+  try {
+    symlinkSync(target, link, type);
+    return true;
+  } catch (error) {
+    if (
+      globalThis.process.platform === 'win32' &&
+      ['EACCES', 'EPERM', 'UNKNOWN'].includes(error?.code)
+    ) {
+      context.skip('Windows symlink privileges are unavailable.');
+      return false;
+    }
+    throw error;
+  }
+}
 
 test('uses safe Testnet defaults without secrets', () => {
   const config = getBackendConfig({});
@@ -636,6 +699,152 @@ test('HTTP server exposes health and serves static frontend assets with baseline
   } finally {
     server.close();
   }
+});
+
+test('serves regular files from a configured static root and preserves HEAD behavior', async () => {
+  await withTemporaryDirectory(async (root) => {
+    const staticDir = join(root, 'static');
+    mkdirSync(staticDir);
+    writeFileSync(join(staticDir, 'app.js'), 'inside static root');
+
+    const getResponse = await serveStaticPath(staticDir, '/app.js');
+    assert.equal(getResponse.status, 200);
+    assert.equal(await getResponse.text(), 'inside static root');
+
+    const headResponse = await serveStaticPath(
+      staticDir,
+      '/app.js',
+      'HEAD',
+    );
+    assert.equal(headResponse.status, 200);
+    assert.equal(await headResponse.text(), '');
+  });
+});
+
+test('rejects file symlinks and dangling symlinks in the static root', async (t) => {
+  await withTemporaryDirectory(async (root) => {
+    const staticDir = join(root, 'static');
+    const outsidePath = join(root, 'outside.js');
+    mkdirSync(staticDir);
+    writeFileSync(outsidePath, 'outside canary');
+
+    if (
+      !createSymlinkOrSkip(
+        t,
+        outsidePath,
+        join(staticDir, 'escape.js'),
+        'file',
+      )
+    ) {
+      return;
+    }
+
+    const escapeResponse = await serveStaticPath(staticDir, '/escape.js');
+    assert.equal(escapeResponse.status, 404);
+    assert.doesNotMatch(await escapeResponse.text(), /outside canary/);
+
+    const danglingPath = join(staticDir, 'dangling.js');
+    if (
+      !createSymlinkOrSkip(
+        t,
+        join(root, 'missing.js'),
+        danglingPath,
+        'file',
+      )
+    ) {
+      return;
+    }
+    const danglingResponse = await serveStaticPath(staticDir, '/dangling.js');
+    assert.equal(danglingResponse.status, 404);
+  });
+});
+
+test('rejects directory symlinks and a symlinked static root', async (t) => {
+  await withTemporaryDirectory(async (root) => {
+    const staticDir = join(root, 'static');
+    const outsideDir = join(root, 'outside');
+    mkdirSync(staticDir);
+    mkdirSync(outsideDir);
+    writeFileSync(join(staticDir, 'app.js'), 'inside static root');
+    writeFileSync(join(outsideDir, 'secret.js'), 'outside canary');
+
+    const directoryLinkType =
+      globalThis.process.platform === 'win32' ? 'junction' : 'dir';
+    if (
+      !createSymlinkOrSkip(
+        t,
+        outsideDir,
+        join(staticDir, 'assets'),
+        directoryLinkType,
+      )
+    ) {
+      return;
+    }
+    const directoryResponse = await serveStaticPath(
+      staticDir,
+      '/assets/secret.js',
+    );
+    assert.equal(directoryResponse.status, 404);
+    assert.doesNotMatch(await directoryResponse.text(), /outside canary/);
+
+    const linkedRoot = join(root, 'linked-static');
+    if (
+      !createSymlinkOrSkip(t, staticDir, linkedRoot, directoryLinkType)
+    ) {
+      return;
+    }
+    const rootResponse = await serveStaticPath(linkedRoot, '/app.js');
+    assert.equal(rootResponse.status, 404);
+  });
+});
+
+test('rejects an asset redirected through a symlinked directory between inspection and open', async (t) => {
+  await withTemporaryDirectory(async (root) => {
+    const staticDir = join(root, 'static');
+    const assetsDir = join(staticDir, 'assets');
+    const outsideDir = join(root, 'outside');
+    const probeLink = join(root, 'probe-dir');
+    const outsidePath = join(outsideDir, 'app.js');
+    mkdirSync(staticDir);
+    mkdirSync(assetsDir);
+    mkdirSync(outsideDir);
+    writeFileSync(join(assetsDir, 'app.js'), 'inside static root');
+    writeFileSync(outsidePath, 'outside canary');
+    const directoryLinkType =
+      globalThis.process.platform === 'win32' ? 'junction' : 'dir';
+    if (
+      !createSymlinkOrSkip(t, outsideDir, probeLink, directoryLinkType)
+    ) {
+      return;
+    }
+    rmSync(probeLink, { recursive: true, force: true });
+
+    let replaced = false;
+    const staticFs = {
+      close: closeSync,
+      fstat: fstatSync,
+      lstat: lstatSync,
+      open(path, flags) {
+        if (!replaced) {
+          replaced = true;
+          rmSync(assetsDir, { recursive: true, force: true });
+          symlinkSync(outsideDir, assetsDir, directoryLinkType);
+        }
+        return openSync(path, flags);
+      },
+      read: readFileSync,
+      realpath: realpathSync,
+    };
+    const response = await serveStaticPath(
+      staticDir,
+      '/assets/app.js',
+      'GET',
+      staticFs,
+    );
+    assert.equal(replaced, true);
+    assert.equal(response.status, 404);
+    assert.doesNotMatch(await response.text(), /outside canary/);
+  });
 });
 
 test('HTTP server applies baseline security headers on error and traversal responses', async () => {

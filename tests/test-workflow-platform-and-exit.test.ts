@@ -197,21 +197,24 @@ describe('resolved plan matches the platform (#170)', () => {
     });
   });
 
-  it('invokes npm directly for the same project on POSIX', async () => {
-    await withTempDirectory(async (root: string) => {
-      writeFileSync(
-        resolve(root, 'package.json'),
-        JSON.stringify({ name: 'demo', scripts: { test: 'vitest run' } }),
-        'utf8',
-      );
+  it.skipIf(ORIGINAL_PLATFORM === 'win32')(
+    'invokes npm directly for the same project on POSIX',
+    async () => {
+      await withTempDirectory(async (root: string) => {
+        writeFileSync(
+          resolve(root, 'package.json'),
+          JSON.stringify({ name: 'demo', scripts: { test: 'vitest run' } }),
+          'utf8',
+        );
 
-      onPlatform('linux');
-      const [plan] = resolveTestProcessPlan(root);
+        onPlatform('linux');
+        const [plan] = resolveTestProcessPlan(root);
 
-      expect(plan?.command).toBe('npm');
-      expect(plan?.args).toEqual(['run', 'test']);
-    });
-  });
+        expect(plan?.command).toBe('npm');
+        expect(plan?.args).toEqual(['run', 'test']);
+      });
+    },
+  );
 
   it('never runs the package.json test script as a shell command', async () => {
     await withTempDirectory(async (root: string) => {

@@ -126,8 +126,10 @@ describe('dependency update smoke policy (SW-180)', () => {
     }
   });
 
-  it('declares a supported Node engine floor of 22 and ceiling before 25', () => {
+  it('declares only the supported Node 22 and 24 LTS engine ranges', () => {
     expect(packageJson.engines.node).toMatch(/>=\s*22\./);
+    expect(packageJson.engines.node).toMatch(/<\s*23/);
+    expect(packageJson.engines.node).toMatch(/>=\s*24/);
     expect(packageJson.engines.node).toMatch(/<\s*25/);
   });
 

@@ -50,7 +50,7 @@ Any unresolved security vulnerability affecting the release candidate blocks v1.
 
 Supported runtime contract:
 
-- Node.js: `>=22.13.0 <25`
+- Node.js: `>=22.13.0 <23 || >=24.0.0 <25` (Node 22 and 24 LTS majors)
 - npm: `>=10.9.0`
 - supported Node majors: 22 and 24
 - operating systems exercised by CI: Linux, macOS, Windows
@@ -60,7 +60,9 @@ Supported runtime contract:
 | Linux / Node 22.13 | CI matrix | Automated |
 | Linux / Node 24 | CI matrix | Automated |
 | macOS / Node 22.13 | CI matrix | Automated |
+| macOS / Node 24 | CI matrix | Automated |
 | Windows / Node 22.13 | CI matrix | Automated |
+| Windows / Node 24 | CI matrix | Automated |
 | package engine range matches documented support | package metadata + documentation review | Manual |
 | Stellar CLI invocation still matches the supported upstream CLI contract | release-candidate compatibility review | Manual |
 

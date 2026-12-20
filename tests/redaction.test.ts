@@ -152,7 +152,6 @@ describe('secret-like text redaction', () => {
     expect(redacted).toContain(REDACTED_PLACEHOLDER);
   });
 
-
   describe('percent-encoded query keys', () => {
     it('redacts encoded underscores in sensitive keys', () => {
       const redacted = redactSecretLikeText(

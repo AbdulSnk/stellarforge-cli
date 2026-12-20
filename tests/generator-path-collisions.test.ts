@@ -1,6 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ValidationCliError } from '../src/errors/errors.js';
 import { assertPortableTemplatePaths } from '../src/generator/template-sources.js';
 import { generateProjectFromTemplate } from '../src/generator/template-generation.js';
 import type { GenerationContext } from '../src/generator/types.js';
@@ -45,7 +52,49 @@ function bothPathsAreDistinct(
   );
 }
 
-describe('portable template path policy (SW-129)', () => {
+const WINDOWS_RESERVED_TEMPLATE_PATHS = [
+  'CON',
+  'PRN',
+  'AUX',
+  'NUL',
+  ...Array.from({ length: 9 }, (_, index) => `COM${index + 1}`),
+  ...Array.from({ length: 9 }, (_, index) => `LPT${index + 1}`),
+].flatMap((name) => [
+  `src/nested/${name}`,
+  `src/nested/${name.toLowerCase()}.txt`,
+]);
+
+describe('portable template path policy (SW-129/SW-231)', () => {
+  it.each(WINDOWS_RESERVED_TEMPLATE_PATHS)(
+    'rejects reserved Windows device path component %j',
+    (relativePath) => {
+      expect(() => assertPortableTemplatePaths([relativePath])).toThrow(
+        ValidationCliError,
+      );
+    },
+  );
+
+  it.each([
+    'src/nested/file.',
+    'src/nested/file ',
+    'src/nested/directory./file.txt',
+    'src/nested/directory /file.txt',
+  ])('rejects trailing dot or space in a path component %j', (relativePath) => {
+    expect(() => assertPortableTemplatePaths([relativePath])).toThrow(
+      ValidationCliError,
+    );
+  });
+
+  it.each([
+    'src/conifer',
+    'src/nulled.txt',
+    'src/com10.log',
+    'src/lpt10',
+    'src/CONx.txt',
+  ])('accepts valid names near reserved device names %j', (relativePath) => {
+    expect(() => assertPortableTemplatePaths([relativePath])).not.toThrow();
+  });
+
   it('rejects case-folding collisions before creating any generated file', () =>
     withTempDirectory((root) => {
       const templateRoot = join(root, 'template');
@@ -79,6 +128,25 @@ describe('portable template path policy (SW-129)', () => {
       ).toThrow(/colliding paths/);
       expect(existsSync(join(root, 'demo-app'))).toBe(false);
     }));
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a nested reserved device path before creating destination or staging files',
+    () =>
+      withTempDirectory((root) => {
+        const templateRoot = join(root, 'template');
+        mkdirSync(join(templateRoot, 'src', 'nested'), { recursive: true });
+        writeFileSync(
+          join(templateRoot, 'src', 'nested', 'CON.txt'),
+          'content',
+        );
+
+        expect(() =>
+          generateProjectFromTemplate(context(root), { templateRoot }),
+        ).toThrow(ValidationCliError);
+        expect(existsSync(join(root, 'demo-app'))).toBe(false);
+        expect(readdirSync(root).sort()).toEqual(['template']);
+      }),
+  );
 
   it('reports identical collision guidance on Linux, macOS, and Windows', () => {
     const paths = ['src/Caf\u00E9.txt', 'src/cafe\u0301.txt'];
