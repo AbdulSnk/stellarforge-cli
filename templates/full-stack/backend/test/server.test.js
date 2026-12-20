@@ -918,47 +918,64 @@ test('rejects malformed Stellar endpoints without echoing secret-like values', (
     STELLAR_RPC_URL: 'not-a-url',
   });
 
-  assert.throws(
+
+const assertBackendConfigurationError = (callback, patterns = [], excludedPatterns = []) => {
+  assert.throws(callback, (error) => {
+    assert.ok(error instanceof BackendConfigurationError);
+
+    for (const pattern of patterns) {
+      assert.match(error.message, pattern);
+    }
+
+    for (const pattern of excludedPatterns) {
+      assert.doesNotMatch(error.message, pattern);
+    }
+
+    return true;
+  });
+};
+
+test('rejects invalid configuration without exposing sensitive values', () => {
+  assertBackendConfigurationError(
     () => validateBackendConfig(config),
-    (error) => {
-      assert.ok(error instanceof BackendConfigurationError);
-      assert.match(error.message, /STELLAR_HORIZON_URL/);
-      assert.match(error.message, /STELLAR_RPC_URL/);
-      assert.doesNotMatch(error.message, /token|user|example\.test|not-a-url/);
-      return true;
-    },
+    [/STELLAR_HORIZON_URL/, /STELLAR_RPC_URL/],
+    [/token|user|example\.test|not-a-url/],
   );
 });
 
 test('rejects conflicting network mode and endpoint values', () => {
-  assert.throws(
-    () => validateBackendConfig(getBackendConfig({ STELLAR_NETWORK: 'MAINNET' })),
-    (error) =>
-      error instanceof BackendConfigurationError &&
-      /STELLAR_NETWORK must be TESTNET/.test(error.message),
+  assertBackendConfigurationError(
+    () =>
+      validateBackendConfig(
+        getBackendConfig({ STELLAR_NETWORK: 'MAINNET' }),
+      ),
+    [/STELLAR_NETWORK must be TESTNET/],
   );
 
-  assert.throws(
+  assertBackendConfigurationError(
     () =>
       validateBackendConfig(
         getBackendConfig({
           STELLAR_HORIZON_URL: 'https://horizon-mainnet.stellar.org',
         }),
       ),
-    (error) =>
-      error instanceof BackendConfigurationError &&
-      /non-Testnet Stellar endpoint/.test(error.message),
+    [/non-Testnet Stellar endpoint/],
   );
 });
 
 test('rejects canonical Mainnet endpoints even when custom Testnet endpoints are enabled', () => {
-  for (const [name, endpoint] of [
+  const endpoints = [
     [
       'STELLAR_HORIZON_URL',
       'https://horizon.stellar.org/accounts/private-path',
     ],
-    ['STELLAR_RPC_URL', 'https://soroban.stellar.org/rpc/private-path'],
-  ]) {
+    [
+      'STELLAR_RPC_URL',
+      'https://soroban.stellar.org/rpc/private-path',
+    ],
+  ];
+
+  for (const [name, endpoint] of endpoints) {
     for (const allowCustom of [false, true]) {
       const config = getBackendConfig({
         [name]: endpoint,
@@ -967,14 +984,10 @@ test('rejects canonical Mainnet endpoints even when custom Testnet endpoints are
           : {}),
       });
 
-      assert.throws(
+      assertBackendConfigurationError(
         () => validateBackendConfig(config),
-        (error) => {
-          assert.ok(error instanceof BackendConfigurationError);
-          assert.match(error.message, new RegExp(name));
-          assert.doesNotMatch(error.message, /private-path|stellar\.org/);
-          return true;
-        },
+        [new RegExp(name)],
+        [/private-path|stellar\.org/],
       );
     }
   }
@@ -982,16 +995,15 @@ test('rejects canonical Mainnet endpoints even when custom Testnet endpoints are
 
 test('rejects endpoint lookalikes without custom endpoint opt-in', () => {
   const config = getBackendConfig({
-    STELLAR_HORIZON_URL: 'https://horizon-testnet.stellar.org.attacker.test',
-    STELLAR_RPC_URL: 'https://soroban.stellar.org.attacker.test/rpc',
+    STELLAR_HORIZON_URL:
+      'https://horizon-testnet.stellar.org.attacker.test',
+    STELLAR_RPC_URL:
+      'https://soroban.stellar.org.attacker.test/rpc',
   });
 
-  assert.throws(
+  assertBackendConfigurationError(
     () => validateBackendConfig(config),
-    (error) =>
-      error instanceof BackendConfigurationError &&
-      /STELLAR_HORIZON_URL/.test(error.message) &&
-      /STELLAR_RPC_URL/.test(error.message),
+    [/STELLAR_HORIZON_URL/, /STELLAR_RPC_URL/],
   );
 });
 
@@ -1002,12 +1014,9 @@ test('rejects known Mainnet-labeled endpoints even when custom endpoints are ena
     STELLAR_RPC_URL: 'https://soroban-mainnet.stellar.org/rpc',
   });
 
-  assert.throws(
+  assertBackendConfigurationError(
     () => validateBackendConfig(config),
-    (error) =>
-      error instanceof BackendConfigurationError &&
-      /STELLAR_HORIZON_URL/.test(error.message) &&
-      /STELLAR_RPC_URL/.test(error.message),
+    [/STELLAR_HORIZON_URL/, /STELLAR_RPC_URL/],
   );
 });
 
@@ -1017,17 +1026,20 @@ test('allows approved custom Testnet endpoints and explicit local development en
     STELLAR_HORIZON_URL: 'https://horizon.testnet.internal/api',
     STELLAR_RPC_URL: 'https://rpc.testnet.internal/soroban',
   });
+
   assert.equal(validateBackendConfig(customConfig), customConfig);
 
   const localConfig = getBackendConfig({
     STELLAR_HORIZON_URL: 'http://127.0.0.1:8000',
     STELLAR_RPC_URL: 'http://[::1]:8001',
   });
+
   assert.equal(validateBackendConfig(localConfig), localConfig);
 });
 
 test('startup validation runs before any listener is opened', () => {
   const listened = [];
+
   const listen = (server, port, host) => {
     listened.push({ server, port, host });
     return 'listener';
@@ -1037,41 +1049,53 @@ test('startup validation runs before any listener is opened', () => {
     () => startBackend({ BACKEND_PORT: 'not-a-port' }, listen),
     BackendConfigurationError,
   );
+
   assert.deepEqual(listened, []);
 
   const started = startBackend({ BACKEND_PORT: '3100' }, listen);
+
   assert.equal(started.config.port, 3100);
   assert.equal(started.listener, 'listener');
+
   assert.deepEqual(
-    listened.map((entry) => entry.port),
+    listened.map(({ port }) => port),
     [3100],
   );
+
   assert.deepEqual(
-    listened.map((entry) => entry.host),
+    listened.map(({ host }) => host),
     ['127.0.0.1'],
   );
 });
 
 test('validates BACKEND_HOST and defaults to loopback', () => {
   assert.equal(getBackendConfig({}).host, '127.0.0.1');
-  assert.equal(getBackendConfig({ BACKEND_HOST: '0.0.0.0' }).host, '0.0.0.0');
+  assert.equal(
+    getBackendConfig({ BACKEND_HOST: '0.0.0.0' }).host,
+    '0.0.0.0',
+  );
 
-  assert.throws(
-    () => validateBackendConfig(getBackendConfig({ BACKEND_HOST: '   ' })),
-    (error) =>
-      error instanceof BackendConfigurationError &&
-      /BACKEND_HOST must not be empty/.test(error.message),
+  assertBackendConfigurationError(
+    () =>
+      validateBackendConfig(
+        getBackendConfig({ BACKEND_HOST: '   ' }),
+      ),
+    [/BACKEND_HOST must not be empty/],
   );
 });
 
 test('warns without echoing configured host when binding beyond loopback', () => {
-  for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]']) {
+  const loopbackHosts = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+
+  for (const host of loopbackHosts) {
     assert.equal(getPublicBindWarning({ host }), null);
   }
 
   const sentinelHost = 'public-bind-secret.example';
   const warning = getPublicBindWarning({ host: sentinelHost });
+
   assert.equal(typeof warning, 'string');
+
   assert.match(warning, /unauthenticated starter endpoints/);
   assert.match(warning, /CORS is not authentication or authorization/);
   assert.match(warning, /authentication/);
@@ -1081,15 +1105,27 @@ test('warns without echoing configured host when binding beyond loopback', () =>
   assert.doesNotMatch(warning, new RegExp(sentinelHost));
 
   const warnings = [];
+
   const listen = (server, port, host) => ({ port, host });
+
   const started = startBackend(
-    { BACKEND_HOST: sentinelHost, BACKEND_PORT: '3100' },
+    {
+      BACKEND_HOST: sentinelHost,
+      BACKEND_PORT: '3100',
+    },
     listen,
-    { warn: (message) => warnings.push(message) },
+    {
+      warn: (message) => warnings.push(message),
+    },
   );
 
-  assert.deepEqual(started.listener, { port: 3100, host: sentinelHost });
+  assert.deepEqual(started.listener, {
+    port: 3100,
+    host: sentinelHost,
+  });
+
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0], warning);
   assert.doesNotMatch(warnings[0], new RegExp(sentinelHost));
 });
+
