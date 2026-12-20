@@ -237,4 +237,3 @@ describe('secret-like text redaction', () => {
     });
   });
 });
-

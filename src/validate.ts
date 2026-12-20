@@ -33,8 +33,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadProjectConfig } from './config/project.js';
 import { findSupportedDevelopmentScript } from './dev/project.js';
-import { assertNoDuplicatePackageJsonKeys } from './dev/package-json-duplicate-keys.js';
-import { CliError, ValidationCliError } from './errors/errors.js';
+import { CliError } from './errors/errors.js';
 import { boundDiagnosticText } from './diagnostics/bounds.js';
 import type { DiagnosticStatus } from './diagnostics/types.js';
 import {
@@ -291,10 +290,8 @@ function checkPackageJsonParseable(
       true,
       'fail',
       'package.json parseable',
-      context.packageJsonErrorMessage ?? 'package.json is not valid JSON',
-      context.packageJsonErrorMessage?.includes('duplicate key')
-        ? 'remove duplicate keys from package.json, then retry'
-        : 'fix the JSON syntax in package.json, then retry',
+      'package.json is not valid JSON',
+      'fix the JSON syntax in package.json, then retry',
     );
   }
 
@@ -534,8 +531,8 @@ function checkCargoTomlParseable(
     }
     // key/value or dotted key assignment (minimal structural validation)
     if (
-      !/^[A-Za-z0-9_."'-]+\s*=/.test(line) &&
-      !/^[A-Za-z0-9_."'-]+\s*=/.test(line)
+      !/^[A-Za-z0-9_.\"'-]+\s*=/.test(line) &&
+      !/^[A-Za-z0-9_.\"'-]+\s*=/.test(line)
     ) {
       // allow multiline continuation lines that are part of strings/arrays/tables by being permissive
       // but reject lines that clearly are not assignments, headers, or comments.

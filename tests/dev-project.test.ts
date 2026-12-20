@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { superviseDevProcesses } from '../src/dev/orchestrator.js';
 import { createDevCommand } from '../src/commands/dev.js';
 import { ValidationCliError } from '../src/errors/errors.js';
+import { createDevCommand } from '../src/commands/dev.js';
 import { createNpmInvocation } from '../src/process/npm.js';
 import {
   MAX_PACKAGE_JSON_BYTES,

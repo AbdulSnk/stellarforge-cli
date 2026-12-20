@@ -27,6 +27,33 @@ interface NewCommandFlags {
   readonly dryRun?: boolean;
 }
 
+const MAX_SCAFFOLD_SIGNAL_PAUSE_MS = 30_000;
+
+/**
+ * Test-only seam: `stellarforge new` completes synchronously, so signal
+ * integration tests need a controlled window while the command is running. The
+ * pause is inert unless the environment explicitly opts in.
+ */
+function resolveScaffoldSignalPauseMs(env: NodeJS.ProcessEnv): number {
+  const raw = env.STELLARFORGE_TEST_SCAFFOLD_PAUSE_MS;
+  if (raw === undefined) {
+    return 0;
+  }
+
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return 0;
+  }
+
+  return Math.min(parsed, MAX_SCAFFOLD_SIGNAL_PAUSE_MS);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolveWait) => {
+    setTimeout(resolveWait, ms);
+  });
+}
+
 function createDefaultServices(): ProjectGeneratorServices {
   return {
     validate: validateProjectInput,
@@ -60,7 +87,12 @@ export function createNewCommand(options: NewCommandOptions = {}): Command {
       'Bundled template: basic-app, full-stack, smart-contract, or api-service.',
     )
     .option('--dry-run', 'Preview generated files without writing to disk.')
-    .action((projectName: string, flags: NewCommandFlags) => {
+    .action(async (projectName: string, flags: NewCommandFlags) => {
+      // Process-level signal ownership stays with `cli.ts`: it owns termination
+      // semantics (including the second-signal forced exit). This command-local
+      // listener only records that cancellation was requested; it must never try
+      // to terminate the process itself. It is always removed before the action
+      // returns so no listener outlives the command.
       let cancelled = false;
       const onSigint = (): void => {
         cancelled = true;
@@ -69,7 +101,15 @@ export function createNewCommand(options: NewCommandOptions = {}): Command {
       process.on('SIGINT', onSigint);
 
       const signal = cancellation.begin();
+
       try {
+        // Test-only seam: hold the command open so signal-handling integration
+        // tests can deliver controlled interrupts. Inert unless opted in.
+        const pauseMs = resolveScaffoldSignalPauseMs(process.env);
+        if (pauseMs > 0) {
+          await wait(pauseMs);
+        }
+
         const result = orchestrateProjectGeneration(
           {
             projectName,

@@ -161,14 +161,18 @@ export function collectEnvironmentRedactionPlan(
       // Safe values are forwarded, but embedded URL credentials must still
       // be redacted if a child process prints those components separately.
       for (const component of urlCredentialComponents(value)) {
-        addCandidate(component, true);
+        byValue.set(component, {
+          value: component,
+          credential: true,
+          bytes: Buffer.byteLength(component, 'utf8'),
+        });
       }
       continue;
     }
 
     const credential = isCredentialEnvironmentKey(key);
-    if (credential || value.length >= MIN_GENERIC_REDACTION_VALUE_LENGTH) {
-      addCandidate(value, credential);
+    if (!credential && value.length < MIN_GENERIC_REDACTION_VALUE_LENGTH) {
+      continue;
     }
   }
 
