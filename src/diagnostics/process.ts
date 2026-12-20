@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { TextDecoder } from 'node:util';
 import { buildSafeChildEnvironment } from '../dev/environment.js';
 import { redactSecretLikeText } from '../output/redaction.js';
 
@@ -7,6 +8,19 @@ export const DIAGNOSTIC_KILL_SIGNAL_GRACE_MS = 1_000;
 export const DIAGNOSTIC_TOTAL_TIMEOUT_MS = 15_000;
 export const DIAGNOSTIC_RUN_TIMEOUT_MS = DIAGNOSTIC_TOTAL_TIMEOUT_MS;
 export const DIAGNOSTIC_TOTAL_BUDGET_MS = DIAGNOSTIC_TOTAL_TIMEOUT_MS;
+
+/** Maximum UTF-8 bytes retained from each diagnostic child output stream. */
+export const MAX_DIAGNOSTIC_STREAM_BYTES = 64 * 1024;
+export const MAX_DIAGNOSTIC_OUTPUT_BYTES = MAX_DIAGNOSTIC_STREAM_BYTES;
+export const MAX_DIAGNOSTIC_STDOUT_BYTES = MAX_DIAGNOSTIC_STREAM_BYTES;
+export const MAX_DIAGNOSTIC_STDERR_BYTES = MAX_DIAGNOSTIC_STREAM_BYTES;
+
+/**
+ * Hard outer spawnSync buffer limit for the runner's encoded JSON payload.
+ * Sized to fit the bounded streams even when every byte requires JSON
+ * escaping, while still preventing unchecked output buffering.
+ */
+export const DIAGNOSTIC_RUNNER_MAX_BUFFER_BYTES = 1024 * 1024;
 
 export interface CommandResult {
   readonly status: number | null;
@@ -23,11 +37,14 @@ export type RunCommand = (
 
 const RUNNER_SCRIPT = `
 const { spawn, spawnSync } = require('node:child_process');
+const { TextDecoder } = require('node:util');
 
 const [executable, argsJson, timeoutMsRaw, envJson] = process.argv.slice(1);
 const args = JSON.parse(argsJson);
 const timeoutMs = Number(timeoutMsRaw);
 const env = JSON.parse(envJson);
+const MAX_STREAM_BYTES = ${MAX_DIAGNOSTIC_STREAM_BYTES};
+const decoder = new TextDecoder('utf-8');
 
 const child = spawn(executable, args, {
   shell: false,
@@ -35,23 +52,96 @@ const child = spawn(executable, args, {
   env,
 });
 
-let stdout = '';
-let stderr = '';
+const stdoutState = { chunks: [], bytes: 0, truncated: false };
+const stderrState = { chunks: [], bytes: 0, truncated: false };
 let spawnError;
 let status = null;
 let settled = false;
+let exited = false;
 let timedOut = false;
+let timeoutTimer;
+let fallbackTimer;
 
-child.stdout.setEncoding('utf8');
-child.stderr.setEncoding('utf8');
-child.stdout.on('data', (chunk) => { stdout += chunk; });
-child.stderr.on('data', (chunk) => { stderr += chunk; });
+function appendBounded(state, chunk) {
+  const buffer = Buffer.isBuffer(chunk)
+    ? chunk
+    : Buffer.from(String(chunk), 'utf8');
+  if (state.bytes >= MAX_STREAM_BYTES) {
+    if (buffer.length > 0) state.truncated = true;
+    return;
+  }
+
+  const remaining = MAX_STREAM_BYTES - state.bytes;
+  const slice = buffer.length > remaining ? buffer.subarray(0, remaining) : buffer;
+  if (slice.length > 0) {
+    state.chunks.push(slice);
+    state.bytes += slice.length;
+  }
+  if (buffer.length > slice.length) state.truncated = true;
+}
+
+function trimIncompleteUtf8(buffer) {
+  const length = buffer.length;
+  if (length === 0) return buffer;
+
+  let index = length - 1;
+  let continuation = 0;
+  while (index >= 0 && (buffer[index] & 0xc0) === 0x80 && continuation < 3) {
+    index -= 1;
+    continuation += 1;
+  }
+  if (index < 0) return buffer;
+
+  const lead = buffer[index];
+  let expected = 1;
+  if ((lead & 0x80) === 0) expected = 1;
+  else if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  else expected = 1;
+
+  if (length - index < expected) {
+    return buffer.subarray(0, index);
+  }
+  return buffer;
+}
+
+function decodeBounded(state) {
+  const buffer = Buffer.concat(state.chunks, state.bytes);
+  const safe = state.truncated ? trimIncompleteUtf8(buffer) : buffer;
+  return decoder.decode(safe);
+}
+
+function clearTimeoutTimer() {
+  if (timeoutTimer !== undefined) {
+    clearTimeout(timeoutTimer);
+    timeoutTimer = undefined;
+  }
+}
+
+function clearTimers() {
+  clearTimeoutTimer();
+  if (fallbackTimer !== undefined) {
+    clearTimeout(fallbackTimer);
+    fallbackTimer = undefined;
+  }
+}
+
+child.stdout.on('data', (chunk) => appendBounded(stdoutState, chunk));
+child.stderr.on('data', (chunk) => appendBounded(stderrState, chunk));
 
 function finish() {
   if (settled) return;
   settled = true;
+  clearTimers();
 
-  const payload = { status, stdout, stderr };
+  const payload = {
+    status,
+    stdout: decodeBounded(stdoutState),
+    stderr: decodeBounded(stderrState),
+    stdoutTruncated: stdoutState.truncated,
+    stderrTruncated: stderrState.truncated,
+  };
   if (spawnError) {
     payload.error = {
       message: String(spawnError.message || spawnError),
@@ -68,7 +158,7 @@ function finish() {
 }
 
 function killNow() {
-  if (!child.pid) return;
+  if (settled || exited || !child.pid) return;
 
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
@@ -86,20 +176,68 @@ child.on('error', (error) => {
   finish();
 });
 
+child.on('exit', (code) => {
+  exited = true;
+  status = code;
+  clearTimeoutTimer();
+});
+
 child.on('close', (code) => {
   status = code;
   finish();
 });
 
-const timer = setTimeout(() => {
+timeoutTimer = setTimeout(() => {
+  if (settled || exited) return;
   timedOut = true;
   killNow();
-  // Fallback in case close never arrives.
-  setTimeout(finish, 250).unref();
+  // Fallback in case close never arrives after termination.
+  fallbackTimer = setTimeout(finish, 250);
+  fallbackTimer.unref?.();
 }, timeoutMs);
 
-timer.unref?.();
+timeoutTimer.unref?.();
 `;
+
+const diagnosticDecoder = new TextDecoder('utf-8');
+
+function trimIncompleteUtf8Buffer(buffer: Buffer): Buffer {
+  const length = buffer.length;
+  if (length === 0) return buffer;
+
+  let index = length - 1;
+  let continuation = 0;
+  while (index >= 0 && (buffer[index]! & 0xc0) === 0x80 && continuation < 3) {
+    index -= 1;
+    continuation += 1;
+  }
+  if (index < 0) return buffer;
+
+  const lead = buffer[index]!;
+  let expected = 1;
+  if ((lead & 0x80) === 0) expected = 1;
+  else if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  else expected = 1;
+
+  if (length - index < expected) {
+    return buffer.subarray(0, index);
+  }
+  return buffer;
+}
+
+function boundDiagnosticStreamText(text: string): string {
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= MAX_DIAGNOSTIC_STREAM_BYTES) {
+    return text;
+  }
+  return diagnosticDecoder.decode(
+    trimIncompleteUtf8Buffer(
+      buffer.subarray(0, MAX_DIAGNOSTIC_STREAM_BYTES),
+    ),
+  );
+}
 
 function parseRunnerOutput(raw: string): CommandResult | undefined {
   const text = raw.trim();
@@ -125,8 +263,8 @@ function parseRunnerOutput(raw: string): CommandResult | undefined {
 
     return {
       status: parsed.status ?? null,
-      stdout: parsed.stdout ?? '',
-      stderr: parsed.stderr ?? '',
+      stdout: boundDiagnosticStreamText(parsed.stdout ?? ''),
+      stderr: boundDiagnosticStreamText(parsed.stderr ?? ''),
       ...(error ? { error } : {}),
     };
   } catch {
@@ -158,6 +296,7 @@ export const runCommand: RunCommand = (
       encoding: 'utf8',
       shell: false,
       timeout: boundedTimeoutMs + 1_500,
+      maxBuffer: DIAGNOSTIC_RUNNER_MAX_BUFFER_BYTES,
       env: safeEnvironment,
     },
   );
@@ -168,11 +307,28 @@ export const runCommand: RunCommand = (
   }
 
   if (runner.error) {
+    if ((runner.error as NodeJS.ErrnoException).code === 'ENOBUFS') {
+      return {
+        status: null,
+        stdout: '',
+        stderr: '',
+        error: Object.assign(
+          new Error(
+            'Diagnostic command output exceeded the safe capture limit.',
+          ),
+          { code: 'ENOBUFS' },
+        ),
+      };
+    }
+
+    const stdout = boundDiagnosticStreamText(runner.stdout ?? '');
+    const stderr = boundDiagnosticStreamText(runner.stderr ?? '');
+
     if ((runner.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
       return {
         status: null,
-        stdout: runner.stdout ?? '',
-        stderr: runner.stderr ?? '',
+        stdout,
+        stderr,
         error: Object.assign(
           new Error(`Command timed out after ${boundedTimeoutMs}ms`),
           { code: 'ETIMEDOUT' },
@@ -182,16 +338,16 @@ export const runCommand: RunCommand = (
 
     return {
       status: runner.status,
-      stdout: runner.stdout ?? '',
-      stderr: runner.stderr ?? '',
+      stdout,
+      stderr,
       error: runner.error,
     };
   }
 
   return {
     status: runner.status,
-    stdout: runner.stdout ?? '',
-    stderr: runner.stderr ?? '',
+    stdout: boundDiagnosticStreamText(runner.stdout ?? ''),
+    stderr: boundDiagnosticStreamText(runner.stderr ?? ''),
     ...(runner.status === 0
       ? {}
       : {

@@ -52,11 +52,28 @@ function isAbsent(error: unknown): boolean {
 
 function sameFile(left: Stats, right: Stats): boolean {
   if (process.platform === 'win32') {
-    // Windows dev/ino values are unreliable; the open path is rechecked below.
-    return true;
+    if (
+      left.dev === 0 &&
+      left.ino === 0 &&
+      right.dev === 0 &&
+      right.ino === 0
+    ) {
+      return true;
+    }
   }
 
   return left.dev === right.dev && left.ino === right.ino;
+}
+
+function sameSnapshot(left: Stats, right: Stats): boolean {
+  return (
+    !right.isSymbolicLink() &&
+    right.isFile() &&
+    sameFile(left, right) &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs
+  );
 }
 
 export function readManifestSnapshot(
@@ -81,14 +98,10 @@ export function readManifestSnapshot(
     descriptor = fileSystem.open(path, openFlags);
     const opened = fileSystem.fstat(descriptor);
 
-    if (
-      !opened.isSymbolicLink() &&
-      opened.isFile() &&
-      sameFile(inspected, opened)
-    ) {
+    if (sameSnapshot(inspected, opened)) {
       if (process.platform === 'win32') {
         const currentEntry = fileSystem.lstat(path);
-        if (currentEntry.isSymbolicLink() || !currentEntry.isFile()) {
+        if (!sameSnapshot(opened, currentEntry)) {
           return result;
         }
       }
@@ -113,13 +126,7 @@ export function readManifestSnapshot(
         }
 
         const afterRead = fileSystem.fstat(descriptor);
-        if (
-          bytesRead === opened.size &&
-          sameFile(opened, afterRead) &&
-          opened.size === afterRead.size &&
-          opened.mtimeMs === afterRead.mtimeMs &&
-          opened.ctimeMs === afterRead.ctimeMs
-        ) {
+        if (bytesRead === opened.size && sameSnapshot(opened, afterRead)) {
           try {
             result = {
               status: 'readable',
