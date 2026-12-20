@@ -336,6 +336,146 @@ function isLoopbackHost(value) {
   );
 }
 
+function parseRequestHost(hostHeader) {
+  if (typeof hostHeader !== 'string') {
+    return null;
+  }
+
+  const host = hostHeader.trim();
+  if (
+    host.length === 0 ||
+    host !== hostHeader ||
+    /[\u0000-\u0020\u007f,/?#@]/u.test(host)
+  ) {
+    return null;
+  }
+
+  let hostname;
+  let port;
+  if (host.startsWith('[')) {
+    const match = host.match(/^\[([^\]]+)\](?::(\d+))?$/u);
+    if (!match || isIP(match[1]) !== 6) {
+      return null;
+    }
+    hostname = match[1].toLowerCase();
+    port = match[2];
+  } else {
+    if (host.includes(':')) {
+      if (host.indexOf(':') !== host.lastIndexOf(':')) {
+        return null;
+      }
+      const separator = host.lastIndexOf(':');
+      hostname = host.slice(0, separator);
+      port = host.slice(separator + 1);
+      if (!/^\d+$/.test(port)) {
+        return null;
+      }
+    } else {
+      hostname = host;
+    }
+
+    if (
+      /^[0-9.]+$/u.test(hostname) &&
+      isIP(hostname) !== 4
+    ) {
+      return null;
+    }
+    if (isIP(hostname) !== 4) {
+      const dnsName = hostname.endsWith('.')
+        ? hostname.slice(0, -1)
+        : hostname;
+      if (
+        dnsName.length === 0 ||
+        dnsName.length > 253 ||
+        dnsName.split('.').some(
+          (label) =>
+            label.length === 0 ||
+            label.length > 63 ||
+            !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
+        )
+      ) {
+        return null;
+      }
+    }
+  }
+
+  if (port !== undefined) {
+    const numericPort = Number(port);
+    if (!/^\d+$/.test(port) || numericPort < 1 || numericPort > 65535) {
+      return null;
+    }
+  }
+
+  return { hostname, port };
+}
+
+function normalizeAuthorityHostname(hostname) {
+  const unwrapped = hostname.startsWith('[') && hostname.endsWith(']')
+    ? hostname.slice(1, -1)
+    : hostname;
+  return unwrapped.toLowerCase().replace(/\.$/u, '');
+}
+
+function validateRequestTarget(requestUrl, hostHeader) {
+  if (
+    typeof requestUrl !== 'string' ||
+    requestUrl.length === 0 ||
+    /[\u0000-\u0020\u007f#\\]/u.test(requestUrl) ||
+    /%(?![0-9A-Fa-f]{2})/u.test(requestUrl)
+  ) {
+    return null;
+  }
+
+  const authority = parseRequestHost(hostHeader);
+  if (!authority) {
+    return null;
+  }
+
+  if (requestUrl.startsWith('/')) {
+    if (requestUrl.startsWith('//')) {
+      return null;
+    }
+    try {
+      const parsed = new URL(requestUrl, 'http://request.invalid');
+      if (
+        parsed.hostname !== 'request.invalid' &&
+        parsed.host !== 'request.invalid'
+      ) {
+        return null;
+      }
+      return parsed.pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(requestUrl);
+  } catch {
+    return null;
+  }
+
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    return null;
+  }
+
+  const targetHostname = normalizeAuthorityHostname(parsed.hostname);
+  const hostHostname = normalizeAuthorityHostname(authority.hostname);
+  const defaultPort = parsed.protocol === 'http:' ? '80' : '443';
+  const targetPort = parsed.port || defaultPort;
+  const hostPort = authority.port || defaultPort;
+  if (targetHostname !== hostHostname || targetPort !== hostPort) {
+    return null;
+  }
+
+  return parsed.pathname;
+}
+
 export function getPublicBindWarning(config) {
   if (isLoopbackHost(config?.host)) {
     return null;
@@ -513,16 +653,11 @@ export function createRequestHandler(
   return async (request, response) => {
     const method = request.method ?? 'GET';
 
-    let pathname;
-    try {
-      const parsedUrl = new URL(
-        request.url ?? '/',
-        `http://${request.headers.host ?? '127.0.0.1'}`,
-      );
-      pathname = parsedUrl.pathname;
-    } catch {
-      // A malformed request target (including an invalid Host header) must
-      // produce a deterministic response, never an unhandled rejection.
+    const pathname = validateRequestTarget(
+      request.url ?? '/',
+      request.headers.host,
+    );
+    if (pathname === null) {
       sendJson(response, 400, { error: 'bad_request' });
       return;
     }

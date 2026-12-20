@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -367,6 +368,117 @@ test('malformed request targets return 400 instead of an unhandled rejection', a
     const baseUrl = `http://127.0.0.1:${address.port}`;
     const health = await globalThis.fetch(`${baseUrl}/health`);
     assert.equal(health.status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('request target and Host authority matrix rejects malformed combinations', async () => {
+  const server = createBackendServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+
+    for (const host of [
+      'invalid host header',
+      'example..com',
+      '127.0.0.999',
+      '[::1',
+      'example.com:0',
+      'example.com:65536',
+    ]) {
+      const result = await new Promise((resolve) => {
+        const request = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: address.port,
+            path: '/health',
+            method: 'GET',
+            headers: { host },
+          },
+          (response) => {
+            let raw = '';
+            response.on('data', (chunk) => (raw += chunk));
+            response.on('end', () =>
+              resolve({ statusCode: response.statusCode, body: raw }),
+            );
+          },
+        );
+        request.on('error', (error) => resolve({ error }));
+        request.end();
+      });
+
+      assert.equal(result.statusCode, 400, `Host ${host} should be rejected`);
+    }
+
+    for (const requestTarget of ['//evil.example/health', '/health\\x', '/%zz']) {
+      const result = await new Promise((resolve, reject) => {
+        const socket = net.createConnection(address.port, '127.0.0.1');
+        let raw = '';
+        socket.setEncoding('utf8');
+        socket.on('connect', () => {
+          socket.write(
+            `${requestTarget} HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nConnection: close\r\n\r\n`,
+          );
+        });
+        socket.on('data', (chunk) => (raw += chunk));
+        socket.on('end', () => resolve(raw));
+        socket.on('error', reject);
+      });
+
+      assert.match(result, /^HTTP\/1\.1 400/u, `${requestTarget} should be rejected`);
+      assert.doesNotMatch(result, /(?:at |node_modules|stack)/iu);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test('request routing accepts IPv4, IPv6, and hostname Host authorities', async () => {
+  const server = createBackendServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+
+    for (const host of [
+      `127.0.0.1:${address.port}`,
+      `[::1]:${address.port}`,
+      `localhost:${address.port}`,
+      `stellarforge.example:${address.port}`,
+    ]) {
+      const result = await new Promise((resolve) => {
+        const request = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: address.port,
+            path: '/health',
+            method: 'GET',
+            headers: { host },
+          },
+          (response) => {
+            let raw = '';
+            response.on('data', (chunk) => (raw += chunk));
+            response.on('end', () =>
+              resolve({ statusCode: response.statusCode, body: raw }),
+            );
+          },
+        );
+        request.on('error', (error) => resolve({ error }));
+        request.end();
+      });
+
+      assert.equal(result.statusCode, 200, `Host ${host} should route`);
+      assert.deepEqual(JSON.parse(result.body), {
+        status: 'ok',
+        version: HEALTH_CONTRACT_VERSION,
+      });
+    }
   } finally {
     server.close();
   }
