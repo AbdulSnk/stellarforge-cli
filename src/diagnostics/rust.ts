@@ -7,6 +7,7 @@ import type { DiagnosticCheck, DiagnosticResult } from './types.js';
 import { isAtLeast, parseNumericVersion } from './version.js';
 
 const MINIMUM_RUST = { major: 1, minor: 84, patch: 0 } as const;
+const MINIMUM_CARGO = { major: 1, minor: 84, patch: 0 } as const;
 
 function parseToolVersion(
   output: string,
@@ -123,8 +124,9 @@ export function createCargoDiagnostic(
       }
 
       const version = parseToolVersion(result.stdout, 'cargo');
+      const parsed = version ? parseNumericVersion(version) : null;
 
-      if (!version || !parseNumericVersion(version)) {
+      if (!version || !parsed) {
         return {
           id: 'cargo',
           label: 'Cargo',
@@ -135,11 +137,22 @@ export function createCargoDiagnostic(
         };
       }
 
+      if (!isAtLeast(parsed, MINIMUM_CARGO)) {
+        return {
+          id: 'cargo',
+          label: 'Cargo',
+          status: 'fail',
+          message: `Unsupported Cargo version ${version}.`,
+          remediation:
+            'Upgrade to Cargo >=1.84.0 before building Stellar smart contracts.',
+        };
+      }
+
       return {
         id: 'cargo',
         label: 'Cargo',
         status: 'pass',
-        message: `Version ${version} detected.`,
+        message: `Supported version ${version} detected.`,
       };
     },
   };

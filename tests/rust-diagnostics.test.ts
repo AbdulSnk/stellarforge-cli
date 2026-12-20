@@ -206,4 +206,40 @@ describe('Cargo diagnostic', () => {
     expect(diagnostic.status).toBe('fail');
     expect(diagnostic.message).toBe('Cargo returned an unrecognized version.');
   });
+
+
+  it('passes Cargo 1.84.0 and newer', () => {
+    const execute: RunCommand = () =>
+      result(0, 'cargo 1.84.0 (7721c8e 2024-10-02)\n');
+
+    const diagnostic = createCargoDiagnostic(execute).run();
+
+    expect(diagnostic.status).toBe('pass');
+    expect(diagnostic.message).toContain('1.84.0');
+  });
+
+  it('fails Cargo below the Stellar smart-contract minimum', () => {
+    const execute: RunCommand = () =>
+      result(0, 'cargo 1.83.0 (5ffbef3 2024-09-04)\n');
+
+    const diagnostic = createCargoDiagnostic(execute).run();
+
+    expect(diagnostic.status).toBe('fail');
+    expect(diagnostic.remediation).toBe(
+      'Upgrade to Cargo >=1.84.0 before building Stellar smart contracts.',
+    );
+  });
+
+  it('accepts newline-terminated Cargo version with trailing metadata', () => {
+    const execute: RunCommand = () =>
+      result(0, 'cargo 1.85.0-nightly (1234567 2025-02-01)\n');
+
+    const diagnostic = createCargoDiagnostic(execute).run();
+
+    expect(diagnostic.status).toBe('pass');
+    expect(diagnostic.message).toContain('1.85.0');
+  });
 });
+
+});
+

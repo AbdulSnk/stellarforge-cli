@@ -143,7 +143,7 @@ The current runtime support contract is:
 
 Repository toolchain metadata currently records npm `10.9.2`.
 
-Rust and Cargo are not required for most TypeScript contributions. When Cargo is available, the test suite also validates the generated Smart Contract workspace with `cargo metadata`; that one external-tool validation is skipped when Cargo is absent. Contributors working on Smart Contract or Cargo-specific issues should install a supported Rust toolchain and confirm `cargo --version` succeeds.
+Rust and Cargo are not required for most TypeScript contributions. When Cargo is available, the test suite also validates the generated Smart Contract workspace with `cargo metadata`; that one external-tool validation is skipped when Cargo is absent. Contributors working on Smart Contract or Cargo-specific issues should install a supported Rust toolchain (Rust >=1.84.0, Cargo >=1.84.0) and confirm `cargo --version` succeeds. The doctor diagnostic enforces these minimums.
 
 See [Platform Support](../reference/platform-support.md). Do not use an end-of-life or unsupported Node release for development or CI.
 

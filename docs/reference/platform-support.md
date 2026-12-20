@@ -60,7 +60,7 @@ StellarForge CLI enforces deterministic, readable terminal output across interac
 
 A green platform job validates StellarForge's code and tests on that OS; it does not guarantee every optional external tool is preinstalled on every runner.
 
-`stellarforge doctor` is responsible for reporting the actual local availability of Git, Rust, Cargo, Stellar CLI, Docker, and supported runtimes. Tests accept either a healthy or diagnostic-failure result where runner tool availability is intentionally variable.
+`stellarforge doctor` is responsible for reporting the actual local availability of Git, Rust, Cargo, Stellar CLI, Docker, and supported runtimes. The Rust and Cargo diagnostics enforce **minimum supported versions**: Rust >=1.84.0 and Cargo >=1.84.0, matching the Soroban SDK 26.x toolchain contract. Tests accept either a healthy or diagnostic-failure result where runner tool availability is intentionally variable.
 
 ## Release policy
 
