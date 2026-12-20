@@ -209,9 +209,82 @@ function isCanonicalArtifactLocation(
   );
 }
 
+function sameFileIdentity(left: Stats, right: Stats): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function sameFileMetadata(left: Stats, right: Stats): boolean {
+  return (
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs
+  );
+}
+
+function sameOpenedFile(left: Stats, right: Stats): boolean {
+  return (
+    right.isFile() &&
+    !right.isSymbolicLink() &&
+    sameFileIdentity(left, right) &&
+    sameFileMetadata(left, right)
+  );
+}
+
+function changedArtifactError(): ValidationCliError {
+  return new ValidationCliError(
+    'The generated Wasm artifact changed during validation. Run `stellar contract build` before deploying.',
+  );
+}
+
+function assertOpenedArtifactStable(
+  projectRoot: string,
+  artifactPath: string,
+  realProjectRoot: string,
+  realArtifactPath: string,
+  openedStat: Stats,
+): void {
+  try {
+    const currentProjectRoot = realpathSync(projectRoot);
+    const currentArtifactPath = realpathSync(artifactPath);
+    if (
+      currentProjectRoot !== realProjectRoot ||
+      currentArtifactPath !== realArtifactPath ||
+      !isCanonicalArtifactLocation(currentProjectRoot, currentArtifactPath)
+    ) {
+      throw changedArtifactError();
+    }
+
+    const currentPathStat = lstatSync(artifactPath);
+    if (!sameOpenedFile(openedStat, currentPathStat)) {
+      throw changedArtifactError();
+    }
+  } catch (error) {
+    if (error instanceof ValidationCliError) {
+      throw error;
+    }
+    throw changedArtifactError();
+  }
+}
+
 export function validateGeneratedWasmArtifact(projectRoot: string): void {
   const artifactPath = resolve(projectRoot, GENERATED_WASM_ARTIFACT_PATH);
-  const artifactStat = readStat(artifactPath);
+  let artifactStat: Stats | undefined;
+  try {
+    artifactStat = lstatSync(artifactPath);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    ) {
+      artifactStat = undefined;
+    } else {
+      throw new ValidationCliError(
+        'The generated Wasm artifact could not be inspected safely. Check file permissions and retry.',
+        { cause: error },
+      );
+    }
+  }
 
   if (artifactStat === undefined) {
     throw new ValidationCliError(
@@ -275,7 +348,11 @@ export function validateGeneratedWasmArtifact(projectRoot: string): void {
       typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
     fd = openSync(artifactPath, constants.O_RDONLY | noFollowFlag);
     const openedStat = fstatSync(fd);
-    if (!openedStat.isFile() || openedStat.size === 0) {
+    if (
+      !openedStat.isFile() ||
+      openedStat.isSymbolicLink() ||
+      openedStat.size === 0
+    ) {
       throw new ValidationCliError(
         `The generated Wasm artifact at ${GENERATED_WASM_ARTIFACT_PATH} is not a non-empty regular file. Run \`stellar contract build\` before deploying.`,
       );
@@ -285,6 +362,21 @@ export function validateGeneratedWasmArtifact(projectRoot: string): void {
         `The generated Wasm artifact at ${GENERATED_WASM_ARTIFACT_PATH} (${openedStat.size} bytes) exceeds the maximum allowed Soroban contract size of ${MAX_WASM_ARTIFACT_SIZE_BYTES} bytes (128 KiB). Rebuild or optimize the contract before deploying.`,
       );
     }
+    if (
+      !sameFileIdentity(artifactStat, openedStat) ||
+      !sameFileMetadata(artifactStat, openedStat)
+    ) {
+      throw changedArtifactError();
+    }
+
+    assertOpenedArtifactStable(
+      projectRoot,
+      artifactPath,
+      realProjectRoot,
+      realArtifactPath,
+      openedStat,
+    );
+
     const bytesRead = readSync(fd, headerBuffer, 0, WASM_HEADER_SIZE_BYTES, 0);
     if (
       bytesRead < WASM_HEADER_SIZE_BYTES ||
@@ -294,6 +386,18 @@ export function validateGeneratedWasmArtifact(projectRoot: string): void {
         `The generated Wasm artifact at ${GENERATED_WASM_ARTIFACT_PATH} is not a valid WebAssembly binary. Run \`stellar contract build\` before deploying.`,
       );
     }
+
+    const afterReadStat = fstatSync(fd);
+    if (!sameOpenedFile(openedStat, afterReadStat)) {
+      throw changedArtifactError();
+    }
+    assertOpenedArtifactStable(
+      projectRoot,
+      artifactPath,
+      realProjectRoot,
+      realArtifactPath,
+      openedStat,
+    );
   } catch (error) {
     if (error instanceof ValidationCliError) {
       throw error;

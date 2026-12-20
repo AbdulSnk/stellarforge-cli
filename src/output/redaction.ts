@@ -1,11 +1,9 @@
 export const REDACTED_PLACEHOLDER = '[REDACTED]';
 
 const STELLAR_SECRET_STRKEY = /\bS[A-Z2-7]{55}\b/g;
-const GITHUB_TOKEN =
-  /\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82,})\b/g;
+const GITHUB_TOKEN = /\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82,})\b/g;
 const SLACK_TOKEN = /\b(?:xox[bap]-[A-Za-z0-9-]+\b)/g;
-const JWT_TOKEN =
-  /\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+const JWT_TOKEN = /\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const CLOUD_API_KEY =
   /\b(?:AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24,}|sk_test_[0-9a-zA-Z]{24,}|AIza[0-9A-Za-z_-]{35})\b/g;
 const MAX_REDACTION_INPUT_LENGTH = 8192;

@@ -331,6 +331,7 @@ describe('local project validation contract (SW-201)', () => {
         'warn',
         'pass',
         'pass',
+        'pass',
       ]);
       expect(report.summary.requiredFailures).toBe(0);
       expect(report.summary.fail).toBe(0);
