@@ -80,8 +80,7 @@ function isPathContained(rootPath, targetPath) {
 
 function isSamePath(leftPath, rightPath) {
   return (
-    relative(leftPath, rightPath) === '' &&
-    relative(rightPath, leftPath) === ''
+    relative(leftPath, rightPath) === '' && relative(rightPath, leftPath) === ''
   );
 }
 
@@ -119,9 +118,7 @@ function readStaticAsset(staticDir, relativeAssetPath, fileSystem) {
       return undefined;
     }
 
-    const inspectedEntries = [
-      { path: rootPath, metadata: canonicalRootEntry },
-    ];
+    const inspectedEntries = [{ path: rootPath, metadata: canonicalRootEntry }];
     const targetParts = relative(rootPath, targetPath).split(sep);
     let currentPath = rootPath;
     for (let index = 0; index < targetParts.length; index += 1) {
@@ -374,25 +371,22 @@ function parseRequestHost(hostHeader) {
       hostname = host;
     }
 
-    if (
-      /^[0-9.]+$/u.test(hostname) &&
-      isIP(hostname) !== 4
-    ) {
+    if (/^[0-9.]+$/u.test(hostname) && isIP(hostname) !== 4) {
       return null;
     }
     if (isIP(hostname) !== 4) {
-      const dnsName = hostname.endsWith('.')
-        ? hostname.slice(0, -1)
-        : hostname;
+      const dnsName = hostname.endsWith('.') ? hostname.slice(0, -1) : hostname;
       if (
         dnsName.length === 0 ||
         dnsName.length > 253 ||
-        dnsName.split('.').some(
-          (label) =>
-            label.length === 0 ||
-            label.length > 63 ||
-            !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
-        )
+        dnsName
+          .split('.')
+          .some(
+            (label) =>
+              label.length === 0 ||
+              label.length > 63 ||
+              !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
+          )
       ) {
         return null;
       }
@@ -410,9 +404,10 @@ function parseRequestHost(hostHeader) {
 }
 
 function normalizeAuthorityHostname(hostname) {
-  const unwrapped = hostname.startsWith('[') && hostname.endsWith(']')
-    ? hostname.slice(1, -1)
-    : hostname;
+  const unwrapped =
+    hostname.startsWith('[') && hostname.endsWith(']')
+      ? hostname.slice(1, -1)
+      : hostname;
   return unwrapped.toLowerCase().replace(/\.$/u, '');
 }
 
@@ -649,12 +644,9 @@ export function createRequestHandler(
     },
     options.routes,
   );
- 
-return async (request, response) => {
-  const method = request.method ?? 'GET';
 
-  let pathname: string;
-
+  return async (request, response) => {
+    const method = request.method ?? 'GET';
     const pathname = validateRequestTarget(
       request.url ?? '/',
       request.headers.host,
@@ -675,9 +667,13 @@ return async (request, response) => {
       }
     }
 
-    const route = Object.hasOwn(routes, pathname) ? routes[pathname] : undefined;
+    const route = Object.hasOwn(routes, pathname)
+      ? routes[pathname]
+      : undefined;
     if (route) {
-      if (!route.methods.includes(method)) {
+      const routeMethod =
+        method === 'HEAD' && route.methods.includes('GET') ? 'GET' : method;
+      if (!route.methods.includes(routeMethod)) {
         sendJson(
           response,
           405,
@@ -687,69 +683,75 @@ return async (request, response) => {
         return;
       }
 
-      if (response.headersSent) {
-        response.destroy();
-        return;
+      try {
+        await route.handler(request, response);
+      } catch {
+        // Avoid exposing internal errors or sensitive information.
+        if (response.destroyed || response.writableEnded) {
+          return;
+        }
+
+        if (response.headersSent) {
+          response.destroy();
+          return;
+        }
+
+        if (pathname === '/health') {
+          sendJson(response, 503, createHealthUnavailablePayload());
+          return;
+        }
+
+        sendJson(response, 500, { error: 'internal_error' });
       }
 
-      const isHealthRoute = pathname === '/health';
-
-      if (isHealthRoute) {
-        sendJson(response, 503, createHealthUnavailablePayload());
-        return;
-      }
-
-      sendJson(response, 500, { error: 'internal_error' });
+      return;
     }
 
-    return;
-  }
+    // Serve static assets for GET and HEAD requests.
+    const isStaticRequest = method === 'GET' || method === 'HEAD';
 
- 
-  // Serve static assets for GET and HEAD requests.
-  const isStaticRequest = method === 'GET' || method === 'HEAD';
+    if (isStaticRequest) {
+      const relativeAssetPath = pathname.replace(/^\/+/, '');
 
-  if (isStaticRequest) {
-    const relativeAssetPath = pathname.replace(/^\/+/, '');
+      if (!relativeAssetPath) {
+        // Continue to the existing 404 handling.
+      } else {
+        const targetPath = resolve(staticDir, relativeAssetPath);
+        const extension = extname(targetPath).toLowerCase();
+        const contentType = STATIC_MIME_TYPES[extension];
 
-    if (!relativeAssetPath) {
-      // Continue to the existing 404 handling.
-    } else {
-      const targetPath = resolve(staticDir, relativeAssetPath);
-      const extension = extname(targetPath).toLowerCase();
-      const contentType = STATIC_MIME_TYPES[extension];
-
-      if (contentType) {
-        try {
-          const content = readStaticAsset(
-            staticDir,
-            relativeAssetPath,
-            staticFileSystem,
-          );
-
-          if (content !== undefined) {
-            sendResponse(
-              response,
-              200,
-              {
-                'content-type': contentType,
-                'cache-control': 'no-cache',
-              },
-              method === 'HEAD' ? undefined : content,
+        if (contentType) {
+          try {
+            const content = readStaticAsset(
+              staticDir,
+              relativeAssetPath,
+              staticFileSystem,
             );
 
-            return;
+            if (content !== undefined) {
+              sendResponse(
+                response,
+                200,
+                {
+                  'content-type': contentType,
+                  'cache-control': 'no-cache',
+                },
+                method === 'HEAD' ? undefined : content,
+              );
+
+              return;
+            }
+          } catch {
+            // Missing or inaccessible assets fall through to 404.
           }
-        } catch {
-          // Missing or inaccessible assets fall through to 404.
         }
       }
     }
-  }
 
-  // No matching route or static asset was found.
-  sendJson(response, 404, { error: 'not_found' });
-};
+    // No matching route or static asset was found.
+    sendJson(response, 404, { error: 'not_found' });
+  };
+}
 
 export function createBackendServer(
   env = globalThis.process.env,

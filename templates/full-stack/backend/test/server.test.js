@@ -128,9 +128,78 @@ test('health route answers GET and HEAD with status 200', async () => {
       method: 'HEAD',
     });
     assert.equal(headRes.status, 200);
-    assert.equal(headRes.headers.get('content-type'), 'application/json');
+    for (const header of [
+      'content-type',
+      'content-length',
+      'cache-control',
+      'etag',
+      'last-modified',
+      ...Object.keys(BASELINE_SECURITY_HEADERS),
+    ]) {
+      assert.equal(
+        headRes.headers.get(header),
+        getRes.headers.get(header),
+        `expected HEAD to preserve ${header}`,
+      );
+    }
     const headText = await headRes.text();
     assert.equal(headText, '');
+  } finally {
+    server.close();
+  }
+});
+
+test('HEAD dispatches custom GET routes with the same status and representation headers', async () => {
+  const body = JSON.stringify({ status: 'ok', source: 'custom' });
+  let handlerCalls = 0;
+  const server = createBackendServer(
+    {},
+    {
+      routes: {
+        '/custom': {
+          methods: ['GET'],
+          handler(_request, response) {
+            handlerCalls += 1;
+            response.writeHead(201, {
+              'content-type': 'application/json',
+              'content-length': String(Buffer.byteLength(body)),
+              'cache-control': 'public, max-age=60',
+              etag: '"custom-representation"',
+            });
+            response.end(body);
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const url = `http://127.0.0.1:${address.port}/custom`;
+
+    const getResponse = await globalThis.fetch(url);
+    assert.equal(getResponse.status, 201);
+    assert.equal(await getResponse.text(), body);
+
+    const headResponse = await globalThis.fetch(url, { method: 'HEAD' });
+    assert.equal(headResponse.status, getResponse.status);
+    for (const header of [
+      'content-type',
+      'content-length',
+      'cache-control',
+      'etag',
+    ]) {
+      assert.equal(
+        headResponse.headers.get(header),
+        getResponse.headers.get(header),
+        `expected HEAD to preserve ${header}`,
+      );
+    }
+    assert.equal(await headResponse.text(), '');
+    assert.equal(handlerCalls, 2, 'each request must execute the handler once');
   } finally {
     server.close();
   }
@@ -158,9 +227,8 @@ test('health handler failures return a minimal unavailable response', async () =
   try {
     const address = server.address();
     assert.ok(address && typeof address === 'object');
-    const response = await globalThis.fetch(
-      `http://127.0.0.1:${address.port}/health`,
-    );
+    const url = `http://127.0.0.1:${address.port}/health`;
+    const response = await globalThis.fetch(url);
 
     assert.equal(response.status, 503);
     const body = await response.text();
@@ -169,6 +237,14 @@ test('health handler failures return a minimal unavailable response', async () =
       version: HEALTH_CONTRACT_VERSION,
     });
     assert.doesNotMatch(body, /private connection|string|stack details/i);
+
+    const headResponse = await globalThis.fetch(url, { method: 'HEAD' });
+    assert.equal(headResponse.status, response.status);
+    assert.equal(
+      headResponse.headers.get('content-type'),
+      response.headers.get('content-type'),
+    );
+    assert.equal(await headResponse.text(), '');
   } finally {
     server.close();
   }
@@ -194,14 +270,83 @@ test('unexpected route failures return a generic response without internals', as
   try {
     const address = server.address();
     assert.ok(address && typeof address === 'object');
-    const response = await globalThis.fetch(
-      `http://127.0.0.1:${address.port}/failure`,
-    );
+    const url = `http://127.0.0.1:${address.port}/failure`;
+    const response = await globalThis.fetch(url);
 
     assert.equal(response.status, 500);
     const body = await response.text();
     assert.deepEqual(JSON.parse(body), { error: 'internal_error' });
     assert.doesNotMatch(body, /secret-token|private|app\.js|123/);
+
+    const headResponse = await globalThis.fetch(url, { method: 'HEAD' });
+    assert.equal(headResponse.status, response.status);
+    assert.equal(
+      headResponse.headers.get('content-type'),
+      response.headers.get('content-type'),
+    );
+    for (const [header, value] of Object.entries(BASELINE_SECURITY_HEADERS)) {
+      assert.equal(headResponse.headers.get(header), value);
+    }
+    assert.equal(await headResponse.text(), '');
+  } finally {
+    server.close();
+  }
+});
+
+test('HEAD preserves documented unsupported-method and unknown-route responses without a body', async () => {
+  const server = createBackendServer(
+    {},
+    {
+      routes: {
+        '/custom-post': {
+          methods: ['POST'],
+          handler(_request, response) {
+            response.end('created');
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const unsupportedGet = await globalThis.fetch(`${baseUrl}/api/echo`);
+    const unsupportedHead = await globalThis.fetch(`${baseUrl}/api/echo`, {
+      method: 'HEAD',
+    });
+    assert.equal(unsupportedHead.status, 405);
+    assert.equal(unsupportedHead.status, unsupportedGet.status);
+    assert.equal(unsupportedHead.headers.get('allow'), 'POST');
+    assert.equal(
+      unsupportedHead.headers.get('content-type'),
+      unsupportedGet.headers.get('content-type'),
+    );
+    assert.equal(await unsupportedHead.text(), '');
+
+    const customUnsupportedHead = await globalThis.fetch(
+      `${baseUrl}/custom-post`,
+      { method: 'HEAD' },
+    );
+    assert.equal(customUnsupportedHead.status, 405);
+    assert.equal(customUnsupportedHead.headers.get('allow'), 'POST');
+    assert.equal(await customUnsupportedHead.text(), '');
+
+    const unknownGet = await globalThis.fetch(`${baseUrl}/not-found`);
+    const unknownHead = await globalThis.fetch(`${baseUrl}/not-found`, {
+      method: 'HEAD',
+    });
+    assert.equal(unknownGet.status, 404);
+    assert.equal(unknownHead.status, unknownGet.status);
+    assert.equal(
+      unknownHead.headers.get('content-type'),
+      unknownGet.headers.get('content-type'),
+    );
+    assert.equal(await unknownHead.text(), '');
   } finally {
     server.close();
   }
@@ -309,7 +454,9 @@ test('still dispatches a prototype-named path when explicitly registered', async
           methods: ['GET'],
           handler: (_request, response) => {
             response.writeHead(200, { 'content-type': 'application/json' });
-            response.end(JSON.stringify({ status: 'ok', route: 'constructor' }));
+            response.end(
+              JSON.stringify({ status: 'ok', route: 'constructor' }),
+            );
           },
         },
       },
@@ -414,7 +561,11 @@ test('request target and Host authority matrix rejects malformed combinations', 
       assert.equal(result.statusCode, 400, `Host ${host} should be rejected`);
     }
 
-    for (const requestTarget of ['//evil.example/health', '/health\\x', '/%zz']) {
+    for (const requestTarget of [
+      '//evil.example/health',
+      '/health\\x',
+      '/%zz',
+    ]) {
       const result = await new Promise((resolve, reject) => {
         const socket = net.createConnection(address.port, '127.0.0.1');
         let raw = '';
@@ -429,7 +580,11 @@ test('request target and Host authority matrix rejects malformed combinations', 
         socket.on('error', reject);
       });
 
-      assert.match(result, /^HTTP\/1\.1 400/u, `${requestTarget} should be rejected`);
+      assert.match(
+        result,
+        /^HTTP\/1\.1 400/u,
+        `${requestTarget} should be rejected`,
+      );
       assert.doesNotMatch(result, /(?:at |node_modules|stack)/iu);
     }
   } finally {
@@ -823,12 +978,20 @@ test('serves regular files from a configured static root and preserves HEAD beha
     assert.equal(getResponse.status, 200);
     assert.equal(await getResponse.text(), 'inside static root');
 
-    const headResponse = await serveStaticPath(
-      staticDir,
-      '/app.js',
-      'HEAD',
-    );
+    const headResponse = await serveStaticPath(staticDir, '/app.js', 'HEAD');
     assert.equal(headResponse.status, 200);
+    for (const header of [
+      'content-type',
+      'content-length',
+      'cache-control',
+      ...Object.keys(BASELINE_SECURITY_HEADERS),
+    ]) {
+      assert.equal(
+        headResponse.headers.get(header),
+        getResponse.headers.get(header),
+        `expected static HEAD to preserve ${header}`,
+      );
+    }
     assert.equal(await headResponse.text(), '');
   });
 });
@@ -841,12 +1004,7 @@ test('rejects file symlinks and dangling symlinks in the static root', async (t)
     writeFileSync(outsidePath, 'outside canary');
 
     if (
-      !createSymlinkOrSkip(
-        t,
-        outsidePath,
-        join(staticDir, 'escape.js'),
-        'file',
-      )
+      !createSymlinkOrSkip(t, outsidePath, join(staticDir, 'escape.js'), 'file')
     ) {
       return;
     }
@@ -857,12 +1015,7 @@ test('rejects file symlinks and dangling symlinks in the static root', async (t)
 
     const danglingPath = join(staticDir, 'dangling.js');
     if (
-      !createSymlinkOrSkip(
-        t,
-        join(root, 'missing.js'),
-        danglingPath,
-        'file',
-      )
+      !createSymlinkOrSkip(t, join(root, 'missing.js'), danglingPath, 'file')
     ) {
       return;
     }
@@ -900,9 +1053,7 @@ test('rejects directory symlinks and a symlinked static root', async (t) => {
     assert.doesNotMatch(await directoryResponse.text(), /outside canary/);
 
     const linkedRoot = join(root, 'linked-static');
-    if (
-      !createSymlinkOrSkip(t, staticDir, linkedRoot, directoryLinkType)
-    ) {
+    if (!createSymlinkOrSkip(t, staticDir, linkedRoot, directoryLinkType)) {
       return;
     }
     const rootResponse = await serveStaticPath(linkedRoot, '/app.js');
@@ -924,9 +1075,7 @@ test('rejects an asset redirected through a symlinked directory between inspecti
     writeFileSync(outsidePath, 'outside canary');
     const directoryLinkType =
       globalThis.process.platform === 'win32' ? 'junction' : 'dir';
-    if (
-      !createSymlinkOrSkip(t, outsideDir, probeLink, directoryLinkType)
-    ) {
+    if (!createSymlinkOrSkip(t, outsideDir, probeLink, directoryLinkType)) {
       return;
     }
     rmSync(probeLink, { recursive: true, force: true });
@@ -981,10 +1130,7 @@ test('HTTP server applies baseline security headers on error and traversal respo
           `expected baseline header ${header} on 404 response to ${target}`,
         );
       }
-      assert.equal(
-        response.headers.get('strict-transport-security'),
-        null,
-      );
+      assert.equal(response.headers.get('strict-transport-security'), null);
       const json = await response.json();
       assert.deepEqual(json, { error: 'not_found' });
     }
@@ -1023,15 +1169,11 @@ test('rejects missing or malformed port values before startup', () => {
   assert.equal(getBackendConfig({ BACKEND_PORT: '3100' }).port, 3100);
 });
 
-test('rejects malformed Stellar endpoints without echoing secret-like values', () => {
-  const secretEndpoint = 'https://user:token@example.test/health';
-  const config = getBackendConfig({
-    STELLAR_HORIZON_URL: secretEndpoint,
-    STELLAR_RPC_URL: 'not-a-url',
-  });
-
-
-const assertBackendConfigurationError = (callback, patterns = [], excludedPatterns = []) => {
+const assertBackendConfigurationError = (
+  callback,
+  patterns = [],
+  excludedPatterns = [],
+) => {
   assert.throws(callback, (error) => {
     assert.ok(error instanceof BackendConfigurationError);
 
@@ -1048,6 +1190,11 @@ const assertBackendConfigurationError = (callback, patterns = [], excludedPatter
 };
 
 test('rejects invalid configuration without exposing sensitive values', () => {
+  const config = getBackendConfig({
+    STELLAR_HORIZON_URL: 'https://user:token@example.test/health',
+    STELLAR_RPC_URL: 'not-a-url',
+  });
+
   assertBackendConfigurationError(
     () => validateBackendConfig(config),
     [/STELLAR_HORIZON_URL/, /STELLAR_RPC_URL/],
@@ -1058,9 +1205,7 @@ test('rejects invalid configuration without exposing sensitive values', () => {
 test('rejects conflicting network mode and endpoint values', () => {
   assertBackendConfigurationError(
     () =>
-      validateBackendConfig(
-        getBackendConfig({ STELLAR_NETWORK: 'MAINNET' }),
-      ),
+      validateBackendConfig(getBackendConfig({ STELLAR_NETWORK: 'MAINNET' })),
     [/STELLAR_NETWORK must be TESTNET/],
   );
 
@@ -1081,10 +1226,7 @@ test('rejects canonical Mainnet endpoints even when custom Testnet endpoints are
       'STELLAR_HORIZON_URL',
       'https://horizon.stellar.org/accounts/private-path',
     ],
-    [
-      'STELLAR_RPC_URL',
-      'https://soroban.stellar.org/rpc/private-path',
-    ],
+    ['STELLAR_RPC_URL', 'https://soroban.stellar.org/rpc/private-path'],
   ];
 
   for (const [name, endpoint] of endpoints) {
@@ -1107,10 +1249,8 @@ test('rejects canonical Mainnet endpoints even when custom Testnet endpoints are
 
 test('rejects endpoint lookalikes without custom endpoint opt-in', () => {
   const config = getBackendConfig({
-    STELLAR_HORIZON_URL:
-      'https://horizon-testnet.stellar.org.attacker.test',
-    STELLAR_RPC_URL:
-      'https://soroban.stellar.org.attacker.test/rpc',
+    STELLAR_HORIZON_URL: 'https://horizon-testnet.stellar.org.attacker.test',
+    STELLAR_RPC_URL: 'https://soroban.stellar.org.attacker.test/rpc',
   });
 
   assertBackendConfigurationError(
@@ -1182,16 +1322,10 @@ test('startup validation runs before any listener is opened', () => {
 
 test('validates BACKEND_HOST and defaults to loopback', () => {
   assert.equal(getBackendConfig({}).host, '127.0.0.1');
-  assert.equal(
-    getBackendConfig({ BACKEND_HOST: '0.0.0.0' }).host,
-    '0.0.0.0',
-  );
+  assert.equal(getBackendConfig({ BACKEND_HOST: '0.0.0.0' }).host, '0.0.0.0');
 
   assertBackendConfigurationError(
-    () =>
-      validateBackendConfig(
-        getBackendConfig({ BACKEND_HOST: '   ' }),
-      ),
+    () => validateBackendConfig(getBackendConfig({ BACKEND_HOST: '   ' })),
     [/BACKEND_HOST must not be empty/],
   );
 });
@@ -1240,4 +1374,3 @@ test('warns without echoing configured host when binding beyond loopback', () =>
   assert.equal(warnings[0], warning);
   assert.doesNotMatch(warnings[0], new RegExp(sentinelHost));
 });
-

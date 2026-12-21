@@ -95,7 +95,7 @@ The backend never hops ports automatically; it always binds exactly the configur
 
 The generated backend enforces deterministic, minimal HTTP boundaries without external framework overhead:
 
-- **Method boundaries:** Routes enforce explicit allowed methods (`GET, HEAD` on `/health`, `POST` on `/api/echo`). Unsupported methods return a deterministic `405 Method Not Allowed` with an `Allow` header and `{ "error": "method_not_allowed" }`.
+- **Method boundaries:** Routes enforce explicit allowed methods (`GET, HEAD` on `/health`, `POST` on `/api/echo`). A `HEAD` request to a `GET` route runs the same handler as `GET`, preserving its status and representation headers while omitting the response body. If the route does not support `GET`, `HEAD` returns the documented `405 Method Not Allowed` status and `Allow` header without a body; unmapped paths remain `404 Not Found`.
 - **Unknown routes:** Requests to unmapped paths return a safe `404 Not Found` response (`{ "error": "not_found" }`) with no internal stack or environment reflection.
 - **Request size bounds:** Incoming request bodies are constrained by `MAX_REQUEST_BODY_BYTES` (64 KiB default). Payloads exceeding this bound (either via `Content-Length` or chunked transfer streaming) are rejected immediately with `413 Payload Too Large` before unbounded memory buffering.
 - **Content type & JSON validation:** JSON endpoints require `application/json` (returning `415 Unsupported Media Type` otherwise) and explicitly handle malformed JSON syntax with `400 Bad Request` (`{ "error": "malformed_json" }`).
