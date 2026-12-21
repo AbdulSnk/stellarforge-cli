@@ -40,7 +40,7 @@ test('selects documented network defaults for supported identifiers', () => {
   assert.equal(local.rpcUrl, 'http://127.0.0.1:8000/rpc');
 });
 
-test('rejects unsupported network identifiers and mismatched endpoints', () => {
+test('rejects unsupported network identifiers and known non-Testnet endpoints', () => {
   for (const network of ['MAINNET', 'FUTURENET', 'STANDALONE', 'custom']) {
     assert.throws(
       () => getConfig({ STELLAR_NETWORK: network }),
@@ -48,14 +48,22 @@ test('rejects unsupported network identifiers and mismatched endpoints', () => {
     );
   }
 
-  assert.throws(
-    () =>
-      getConfig({
-        STELLAR_NETWORK: 'TESTNET',
-        STELLAR_HORIZON_URL: 'https://horizon-mainnet.stellar.org',
-      }),
-    /STELLAR_HORIZON_URL points to a non-Testnet Stellar endpoint/,
-  );
+  const nonTestnetEndpoints = [
+    ['STELLAR_HORIZON_URL', 'https://horizon.stellar.org'],
+    ['STELLAR_RPC_URL', 'https://soroban.stellar.org'],
+    ['STELLAR_HORIZON_URL', 'https://horizon-mainnet.stellar.org'],
+    ['STELLAR_RPC_URL', 'https://soroban-mainnet.stellar.org'],
+    ['STELLAR_HORIZON_URL', 'https://horizon-futurenet.stellar.org'],
+    ['STELLAR_RPC_URL', 'https://soroban-futurenet.stellar.org'],
+  ];
+
+  for (const [name, endpoint] of nonTestnetEndpoints) {
+    assert.throws(
+      () => getConfig({ STELLAR_NETWORK: 'TESTNET', [name]: endpoint }),
+      new RegExp(`${name} points to a non-Testnet Stellar endpoint`),
+      `${name} must reject ${endpoint}`,
+    );
+  }
 
   assert.throws(
     () =>
@@ -127,6 +135,14 @@ test('rejects remote Stellar endpoints using insecure plain HTTP', () => {
     () => getConfig({ STELLAR_RPC_URL: 'http://example.com:8000/rpc' }),
     /STELLAR_RPC_URL must use HTTPS unless it targets localhost\./,
   );
+
+  assert.throws(
+    () =>
+      getConfig({
+        STELLAR_HORIZON_URL: 'http://horizon.custom-testnet.example',
+      }),
+    /STELLAR_HORIZON_URL must use HTTPS unless it targets localhost\./,
+  );
 });
 
 test('rejects non-HTTP/HTTPS protocols even on localhost', () => {
@@ -147,8 +163,7 @@ test('rejects URLs containing embedded credentials or secrets', () => {
   assert.throws(
     () =>
       getConfig({
-        STELLAR_HORIZON_URL:
-          secret,
+        STELLAR_HORIZON_URL: secret,
       }),
     (error) => {
       assert.match(
@@ -180,11 +195,13 @@ test('rejects fragments, query strings, whitespace, and malformed hosts or ports
     /STELLAR_RPC_URL must be an absolute URL using HTTPS or HTTP protocol\./,
   );
   assert.throws(
-    () => getConfig({ STELLAR_HORIZON_URL: 'https://horizon.example.com/#docs' }),
+    () =>
+      getConfig({ STELLAR_HORIZON_URL: 'https://horizon.example.com/#docs' }),
     /STELLAR_HORIZON_URL must not contain a fragment\./,
   );
   assert.throws(
-    () => getConfig({ STELLAR_RPC_URL: 'https://rpc.example.com/rpc?key=secret' }),
+    () =>
+      getConfig({ STELLAR_RPC_URL: 'https://rpc.example.com/rpc?key=secret' }),
     /STELLAR_RPC_URL must not contain a query string\./,
   );
   assert.throws(
@@ -192,7 +209,8 @@ test('rejects fragments, query strings, whitespace, and malformed hosts or ports
     /STELLAR_RPC_URL must not contain surrounding whitespace\./,
   );
   assert.throws(
-    () => getConfig({ STELLAR_HORIZON_URL: 'https://horizon.example.com /rpc' }),
+    () =>
+      getConfig({ STELLAR_HORIZON_URL: 'https://horizon.example.com /rpc' }),
     /STELLAR_HORIZON_URL must not contain whitespace\./,
   );
   assert.throws(
@@ -200,7 +218,8 @@ test('rejects fragments, query strings, whitespace, and malformed hosts or ports
     /STELLAR_RPC_URL must be a valid absolute URL\./,
   );
   assert.throws(
-    () => getConfig({ STELLAR_HORIZON_URL: 'https://horizon.example.com:abc/rpc' }),
+    () =>
+      getConfig({ STELLAR_HORIZON_URL: 'https://horizon.example.com:abc/rpc' }),
     /STELLAR_HORIZON_URL must be a valid absolute URL\./,
   );
   assert.throws(

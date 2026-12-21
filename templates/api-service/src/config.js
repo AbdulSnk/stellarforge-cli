@@ -19,6 +19,12 @@ const SUPPORTED_NETWORKS = Object.freeze({
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const MAINNET_ENDPOINT_HOSTS = new Set([
+  'horizon.stellar.org',
+  'soroban.stellar.org',
+  'horizon-mainnet.stellar.org',
+  'soroban-mainnet.stellar.org',
+]);
 const NON_TESTNET_HOST_PATTERN =
   /(?:^|[.-])(mainnet|pubnet|public|futurenet)(?:[.-]|$)/i;
 
@@ -93,7 +99,9 @@ function parseUrl(name, value) {
   }
 
   if (!/^https?:\/\//i.test(value)) {
-    throw new Error(`${name} must be an absolute URL using HTTPS or HTTP protocol.`);
+    throw new Error(
+      `${name} must be an absolute URL using HTTPS or HTTP protocol.`,
+    );
   }
 
   if (!url.hostname) {
@@ -142,9 +150,13 @@ function parseNetwork(value) {
 }
 
 function assertNetworkEndpointConsistency(network, name, urlValue) {
-  const { hostname } = new URL(urlValue);
+  const hostname = new URL(urlValue).hostname.toLowerCase().replace(/\.$/, '');
 
-  if (network === 'TESTNET' && NON_TESTNET_HOST_PATTERN.test(hostname)) {
+  if (
+    network === 'TESTNET' &&
+    (MAINNET_ENDPOINT_HOSTS.has(hostname) ||
+      NON_TESTNET_HOST_PATTERN.test(hostname))
+  ) {
     throw new Error(
       `${name} points to a non-Testnet Stellar endpoint; STELLAR_NETWORK=TESTNET requires Testnet endpoints.`,
     );

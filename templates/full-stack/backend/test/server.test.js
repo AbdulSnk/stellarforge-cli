@@ -1220,13 +1220,15 @@ test('rejects conflicting network mode and endpoint values', () => {
   );
 });
 
-test('rejects canonical Mainnet endpoints even when custom Testnet endpoints are enabled', () => {
+test('rejects known Mainnet and Futurenet endpoints even when custom Testnet endpoints are enabled', () => {
   const endpoints = [
     [
       'STELLAR_HORIZON_URL',
       'https://horizon.stellar.org/accounts/private-path',
     ],
     ['STELLAR_RPC_URL', 'https://soroban.stellar.org/rpc/private-path'],
+    ['STELLAR_HORIZON_URL', 'https://horizon-futurenet.stellar.org'],
+    ['STELLAR_RPC_URL', 'https://soroban-futurenet.stellar.org'],
   ];
 
   for (const [name, endpoint] of endpoints) {
@@ -1259,6 +1261,23 @@ test('rejects endpoint lookalikes without custom endpoint opt-in', () => {
   );
 });
 
+test('rejects custom remote HTTP endpoints even when custom Testnet endpoints are enabled', () => {
+  const config = getBackendConfig({
+    STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS: 'true',
+    STELLAR_HORIZON_URL: 'http://horizon.testnet.internal/api',
+    STELLAR_RPC_URL: 'http://rpc.testnet.internal/soroban',
+  });
+
+  assertBackendConfigurationError(
+    () => validateBackendConfig(config),
+    [
+      /STELLAR_HORIZON_URL must use HTTPS unless it targets a loopback host/,
+      /STELLAR_RPC_URL must use HTTPS unless it targets a loopback host/,
+    ],
+    [/testnet\.internal|\/api|\/soroban/],
+  );
+});
+
 test('rejects known Mainnet-labeled endpoints even when custom endpoints are enabled', () => {
   const config = getBackendConfig({
     STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS: 'true',
@@ -1286,6 +1305,7 @@ test('allows approved custom Testnet endpoints and explicit local development en
     STELLAR_RPC_URL: 'http://[::1]:8001',
   });
 
+  assert.equal(localConfig.network, 'TESTNET');
   assert.equal(validateBackendConfig(localConfig), localConfig);
 });
 

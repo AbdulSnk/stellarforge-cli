@@ -56,6 +56,8 @@ const MAINNET_ENDPOINT_HOSTS = new Set([
   'horizon-mainnet.stellar.org',
   'soroban-mainnet.stellar.org',
 ]);
+const NON_TESTNET_ENDPOINT_HOST_PATTERN =
+  /(?:^|[.-])(mainnet|pubnet|public|futurenet)(?:[.-]|$)/i;
 const STATIC_ASSET_OPEN_FLAGS =
   constants.O_RDONLY |
   (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
@@ -242,6 +244,13 @@ function parseEndpoint(name, value, errors) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     errors.push(`${name} must use http or https.`);
   }
+  if (
+    parsed.protocol === 'http:' &&
+    !isLocalDevelopmentHostname(parsed.hostname)
+  ) {
+    errors.push(`${name} must use HTTPS unless it targets a loopback host.`);
+    return undefined;
+  }
   if (parsed.username.length > 0 || parsed.password.length > 0) {
     errors.push(`${name} must not contain embedded credentials.`);
   }
@@ -296,14 +305,16 @@ export function validateBackendConfig(config) {
     }
 
     const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
-    const isKnownMainnetEndpoint = MAINNET_ENDPOINT_HOSTS.has(hostname);
+    const isKnownNonTestnetEndpoint =
+      MAINNET_ENDPOINT_HOSTS.has(hostname) ||
+      NON_TESTNET_ENDPOINT_HOST_PATTERN.test(hostname);
     const isCanonicalTestnetEndpoint =
       TESTNET_ENDPOINT_HOSTS[name] === hostname;
     const isApprovedCustomEndpoint =
       config?.allowCustomTestnetEndpoints === true;
 
     if (
-      isKnownMainnetEndpoint ||
+      isKnownNonTestnetEndpoint ||
       (!isCanonicalTestnetEndpoint &&
         !isLocalDevelopmentHostname(hostname) &&
         !isApprovedCustomEndpoint)

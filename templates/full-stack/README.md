@@ -125,8 +125,9 @@ Backend startup validates configuration before opening a socket:
 - `BACKEND_HOST` must be non-empty (default `127.0.0.1`);
 - `BACKEND_PORT` is an integer from `1` to `65535` (default `3000`);
 - `STELLAR_NETWORK` must be `TESTNET` (the default);
-- `STELLAR_HORIZON_URL` and `STELLAR_RPC_URL` must be absolute `http`/`https` URLs without embedded credentials. By default, only their canonical public Testnet hosts and explicit loopback development endpoints are accepted;
-- custom non-loopback Testnet hosts require `STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS=true`. Set this only after independently verifying that both configured services are Testnet endpoints. Known Mainnet hosts (`horizon.stellar.org`, `soroban.stellar.org`, and their `*-mainnet.stellar.org` names) remain rejected even with this opt-in.
+- `STELLAR_HORIZON_URL` and `STELLAR_RPC_URL` must be absolute `http`/`https` URLs without embedded credentials. Remote endpoints always require HTTPS; plain HTTP is reserved for loopback development endpoints;
+- by default, only canonical public Testnet hosts and explicit loopback development endpoints are accepted. Custom non-loopback Testnet hosts require `STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS=true`. Set this only after independently verifying that both configured services are Testnet endpoints. Known Mainnet and Futurenet hosts remain rejected even with this opt-in;
+- unlike API Service, Full Stack has no `LOCAL` network identifier and deliberately requires explicit opt-in for custom remote HTTPS endpoints. This stricter default follows the Testnet-only starter policy in SW-258 / #514; an opt-in does not verify a provider's actual network.
 
 Missing values use the documented Testnet defaults. Missing, malformed, or conflicting values fail with field-specific guidance before any bind, so an invalid configuration never partially starts the server. Error messages do not echo environment values or credentials.
 
