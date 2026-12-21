@@ -705,13 +705,16 @@ return async (request, response) => {
     return;
   }
 
+ 
   // Serve static assets for GET and HEAD requests.
-  if (method === 'GET' || method === 'HEAD') {
-    const relativeAssetPath = pathname.startsWith('/')
-      ? pathname.slice(1)
-      : pathname;
+  const isStaticRequest = method === 'GET' || method === 'HEAD';
 
-    if (relativeAssetPath.length > 0) {
+  if (isStaticRequest) {
+    const relativeAssetPath = pathname.replace(/^\/+/, '');
+
+    if (!relativeAssetPath) {
+      // Continue to the existing 404 handling.
+    } else {
       const targetPath = resolve(staticDir, relativeAssetPath);
       const extension = extname(targetPath).toLowerCase();
       const contentType = STATIC_MIME_TYPES[extension];
@@ -734,6 +737,7 @@ return async (request, response) => {
               },
               method === 'HEAD' ? undefined : content,
             );
+
             return;
           }
         } catch {
