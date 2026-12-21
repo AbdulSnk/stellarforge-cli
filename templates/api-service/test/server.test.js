@@ -9,15 +9,20 @@ import {
   ALLOWED_CORS_HEADERS,
   ALLOWED_CORS_METHODS,
   BASELINE_SECURITY_HEADERS,
+  BODY_RECEIVE_TIMEOUT_MS,
   CORRELATION_ID_HEADER,
   createApiServer,
   INITIALIZATION_TIMEOUT_MS,
   isJsonContentType,
+  MAX_BODY_RECEIVE_TIMEOUT_MS,
   MAX_INITIALIZATION_TIMEOUT_MS,
   MAX_REQUEST_BODY_BYTES,
   readJsonBody,
   resolveInitializationTimeoutMs,
   REQUEST_ID_HEADER,
+  SERVER_HEADERS_TIMEOUT_MS,
+  SERVER_KEEP_ALIVE_TIMEOUT_MS,
+  SERVER_REQUEST_TIMEOUT_MS,
   resolveCorrelationId,
 } from '../src/server.js';
 import {
@@ -1252,6 +1257,133 @@ test('JSON body reader enforces byte boundaries without unbounded buffering', as
     ),
     { ok: false, status: 415, error: 'unsupported_media_type' },
   );
+});
+
+test('JSON media type parsing accepts only valid application/json values', () => {
+  for (const valid of [
+    'application/json',
+    'Application/JSON; charset=utf-8',
+    'application/json; charset="utf-8"',
+    'application/json; charset=utf-8; profile="v1"',
+  ]) {
+    assert.equal(isJsonContentType(valid), true, valid);
+  }
+
+  for (const invalid of [
+    'application/jsonp',
+    'application/json; charset=',
+    'application/json; charset="unterminated',
+    'application/json; charset=utf-8; garbage',
+    'application/json, text/plain',
+    'application / json',
+    'text/plain',
+  ]) {
+    assert.equal(isJsonContentType(invalid), false, invalid);
+  }
+});
+
+test('JSON body reader strictly validates length and transfer metadata', async () => {
+  for (const contentLength of ['', '+1', '-1', '1.0', '1e2', ' 1', '1 ']) {
+    const request = createFakeBodyRequest({
+      'content-type': 'application/json',
+      'content-length': contentLength,
+    });
+    assert.deepEqual(await readJsonBody(request), {
+      ok: false,
+      status: 400,
+      error: 'bad_request',
+    });
+    assert.equal(request.resumed, true);
+  }
+
+  const oversized = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'content-length': '9'.repeat(100),
+  });
+  assert.deepEqual(await readJsonBody(oversized), {
+    ok: false,
+    status: 413,
+    error: 'payload_too_large',
+  });
+
+  const duplicateFraming = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'content-length': '0',
+    'transfer-encoding': 'chunked',
+  });
+  assert.deepEqual(await readJsonBody(duplicateFraming), {
+    ok: false,
+    status: 400,
+    error: 'bad_request',
+  });
+
+  const unsupportedTransferEncoding = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'transfer-encoding': 'gzip, chunked',
+  });
+  assert.deepEqual(await readJsonBody(unsupportedTransferEncoding), {
+    ok: false,
+    status: 400,
+    error: 'bad_request',
+  });
+
+  const chunked = createFakeBodyRequest({
+    'content-type': 'application/json',
+    'transfer-encoding': 'chunked',
+  });
+  const chunkedResult = readJsonBody(chunked, 2);
+  chunked.emit('data', Buffer.from('{'));
+  chunked.emit('data', Buffer.from('}'));
+  chunked.emit('end');
+  assert.deepEqual(await chunkedResult, { ok: true, value: {} });
+});
+
+test('body reader settles on premature close and its bounded deadline', async () => {
+  assert.equal(BODY_RECEIVE_TIMEOUT_MS, 10_000);
+  assert.equal(MAX_BODY_RECEIVE_TIMEOUT_MS, 30_000);
+
+  const prematurelyClosed = createFakeBodyRequest({
+    'content-type': 'application/json',
+  });
+  prematurelyClosed.complete = false;
+  const closeResult = readJsonBody(prematurelyClosed);
+  prematurelyClosed.emit('close');
+  assert.deepEqual(await closeResult, {
+    ok: false,
+    status: 400,
+    error: 'bad_request',
+  });
+
+  const stalled = createFakeBodyRequest({ 'content-type': 'application/json' });
+  assert.deepEqual(await readJsonBody(stalled, MAX_REQUEST_BODY_BYTES, 5), {
+    ok: false,
+    status: 408,
+    error: 'request_timeout',
+  });
+  assert.equal(stalled.resumed, true);
+
+  assert.throws(
+    () => readJsonBody(createFakeBodyRequest({}), MAX_REQUEST_BODY_BYTES, 0),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      readJsonBody(
+        createFakeBodyRequest({}),
+        MAX_REQUEST_BODY_BYTES,
+        MAX_BODY_RECEIVE_TIMEOUT_MS + 1,
+      ),
+    RangeError,
+  );
+});
+
+test('API server publishes bounded HTTP request deadlines', () => {
+  const server = createApiServer({ STELLAR_NETWORK: 'TESTNET' });
+  assert.equal(server.requestTimeout, SERVER_REQUEST_TIMEOUT_MS);
+  assert.equal(server.headersTimeout, SERVER_HEADERS_TIMEOUT_MS);
+  assert.equal(server.keepAliveTimeout, SERVER_KEEP_ALIVE_TIMEOUT_MS);
+  assert.ok(server.headersTimeout <= server.requestTimeout);
+  assert.ok(server.keepAliveTimeout < server.requestTimeout);
 });
 
 test('exported JSON body reader rejects invalid byte limits before buffering', () => {

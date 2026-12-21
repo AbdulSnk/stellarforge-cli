@@ -1,6 +1,7 @@
 import { Command } from 'commander';
 import type { DevOrchestratorOptions } from '../dev/orchestrator.js';
 import type { DevProcessSpec } from '../dev/project.js';
+import { ValidationCliError } from '../errors/errors.js';
 import { TerminalOutput } from '../output/terminal.js';
 import {
   resolveTestProcessPlan,
@@ -21,6 +22,12 @@ export function createTestCommand(options: TestCommandOptions = {}): Command {
     .description('Run tests for a supported StellarForge project.')
     .action(async () => {
       const plan = resolvePlan(cwd());
+      if (plan.length === 0) {
+        throw new ValidationCliError(
+          'No test workflows are configured. Add a non-empty package.json test script or Cargo.toml workspace before using `stellarforge test`.',
+        );
+      }
+
       output.info(
         `Running ${plan.length} project test workflow${plan.length === 1 ? '' : 's'}.`,
       );

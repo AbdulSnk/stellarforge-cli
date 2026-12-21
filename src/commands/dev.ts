@@ -9,6 +9,7 @@ import {
   CANCELLATION_EXIT_CODE,
   createCancellationHandler,
 } from '../errors/boundary.js';
+import { ValidationCliError } from '../errors/errors.js';
 
 export interface DevCommandOptions extends DevOrchestratorOptions {
   readonly cwd?: () => string;
@@ -27,6 +28,12 @@ export function createDevCommand(options: DevCommandOptions = {}): Command {
     .action(async () => {
       const workingDirectory = cwd();
       const plan = resolvePlan(workingDirectory);
+      if (plan.length === 0) {
+        throw new ValidationCliError(
+          'No development workflows are configured. Add a package.json dev script or Cargo.toml workspace before using `stellarforge dev`.',
+        );
+      }
+
       const processCount = plan.length;
       const processLabel = processCount === 1 ? 'process' : 'processes';
 

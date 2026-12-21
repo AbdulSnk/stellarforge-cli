@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   classifyCommandResult,
@@ -6,6 +9,73 @@ import {
 } from '../src/diagnostics/process.js';
 
 describe('diagnostic process output bounds', () => {
+  it('keeps executable and argv separate for paths and arguments with spaces', () => {
+    const script =
+      "process.stdout.write(JSON.stringify(process.argv.slice(1)))";
+    const result = runCommand(process.execPath, [
+      '-e',
+      script,
+      'value with spaces',
+      'left&right',
+    ]);
+
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      'value with spaces',
+      'left&right',
+    ]);
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'runs Windows command wrappers with spaces and inert argv',
+    () => {
+      const directory = mkdtempSync(
+        join(tmpdir(), 'stellarforge wrapper space-'),
+      );
+      const executable = join(directory, 'wrapper with spaces.cmd');
+
+      try {
+        writeFileSync(
+          executable,
+          '@echo off\r\nnode -e "process.stdout.write(JSON.stringify(process.argv.slice(1)))" "%~1" "%~2"\r\n',
+        );
+        const result = runCommand(executable, [
+          'value with spaces',
+          'left&right',
+        ]);
+
+        expect(result.status).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual([
+          'value with spaces',
+          'left&right',
+        ]);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('distinguishes a missing executable from a failed invocation', () => {
+    const missing = runCommand(
+      join(tmpdir(), 'stellarforge-no-such-command.exe'),
+      [],
+    );
+    const failed = runCommand(process.execPath, ['-e', 'process.exit(7)']);
+
+    expect(classifyCommandResult(missing)).toBe('missing-executable');
+    expect(classifyCommandResult(failed)).toBe('failed');
+  });
+
+  it('uses deterministic locale values in external command environments', () => {
+    const result = runCommand(process.execPath, [
+      '-e',
+      "process.stdout.write(JSON.stringify([process.env.LANG, process.env.LC_ALL, process.env.LANGUAGE]))",
+    ]);
+
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(['C.UTF-8', 'C.UTF-8', 'C']);
+  });
+
   it('bounds stdout and stderr independently while draining the child', () => {
     const script = `
       process.stdout.write('a'.repeat(${MAX_DIAGNOSTIC_STREAM_BYTES + 4096}));

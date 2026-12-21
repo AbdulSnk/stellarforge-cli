@@ -55,6 +55,8 @@ The service exposes two probes with different contracts:
 
 Both probes return `application/json`, respond `404 {"error":"not_found"}` to non-`GET` methods and to any other path, and never perform Stellar RPC/Horizon calls or embed configuration.
 
+HTTP ingress has explicit bounds: headers must arrive within 10 seconds, the full request within 30 seconds, and idle keep-alive connections are closed after 5 seconds. The exported `readJsonBody()` helper applies a 10-second body-receive deadline (callers may select up to 30 seconds), accepts only decimal non-negative `Content-Length` values, rejects conflicting or unsupported transfer metadata with `400`, and returns `413` for declared or streamed bodies over the configured byte limit before buffering beyond that limit. An incomplete body returns `400`; a body that misses its deadline returns `408`. Fixed-length and chunked requests remain supported.
+
 Request completion logs retain method, status, duration, and correlation ID. The logged `path` is an allow-listed route template (`/health`, `/ready`, or `/stellar/network`); every other path is recorded as `<unmatched>`, so identifier-bearing path segments are never persisted. Query strings, fragments, headers, and request bodies are not logged. Initialization failure is reported once through the configured logger's `error` method, or `console.error` when that method is not provided, using only a generic message.
 
 ## Environment configuration

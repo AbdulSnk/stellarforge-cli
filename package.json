@@ -29,7 +29,8 @@
     "release:publish": "changeset publish"
   },
   "dependencies": {
-    "commander": "15.1.0"
+    "commander": "15.1.0",
+    "cross-spawn": "^7.0.6"
   },
   "devDependencies": {
     "@changesets/cli": "3.2.0",

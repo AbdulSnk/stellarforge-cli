@@ -35,6 +35,11 @@ export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 // increase the effective body limit, so a mistaken or excessive override
 // cannot disable the intended memory boundary.
 export const MAX_CONFIGURABLE_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
+export const BODY_RECEIVE_TIMEOUT_MS = 10_000;
+export const MAX_BODY_RECEIVE_TIMEOUT_MS = 30_000;
+export const SERVER_REQUEST_TIMEOUT_MS = 30_000;
+export const SERVER_HEADERS_TIMEOUT_MS = 10_000;
+export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
 export const CORRELATION_ID_HEADER = 'x-correlation-id';
 export const REQUEST_ID_HEADER = 'x-request-id';
@@ -53,6 +58,13 @@ export const CORS_MAX_AGE_SECONDS = 600;
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const METHOD_PATTERN = /^[A-Z]{1,10}$/;
 const SAFE_LOG_PATHS = new Set(['/health', '/ready', '/stellar/network']);
+const MEDIA_TYPE_TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const MEDIA_TYPE_QUOTED_STRING =
+  '"(?:[\\t\\x20-\\x21\\x23-\\x5B\\x5D-\\x7E]|\\\\[\\t\\x20-\\x7E])*"';
+const JSON_CONTENT_TYPE_PATTERN = new RegExp(
+  `^[\\t ]*application/json(?:[\\t ]*;[\\t ]*${MEDIA_TYPE_TOKEN}[\\t ]*=[\\t ]*(?:${MEDIA_TYPE_TOKEN}|${MEDIA_TYPE_QUOTED_STRING}))*[\\t ]*$`,
+  'i',
+);
 
 // Secret-like patterns that should not be reused as correlation IDs
 const SECRET_PATTERNS = [
@@ -104,11 +116,9 @@ export function resolveCorrelationId(value) {
 }
 
 export function isJsonContentType(value) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-
-  return value.split(';', 1)[0].trim().toLowerCase() === 'application/json';
+  return (
+    typeof value === 'string' && JSON_CONTENT_TYPE_PATTERN.test(value)
+  );
 }
 
 // Reject a limit that is not a finite positive integer before any request data
@@ -120,8 +130,21 @@ function assertValidMaxBytes(maxBytes) {
   }
 }
 
-export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
+export function readJsonBody(
+  request,
+  maxBytes = MAX_REQUEST_BODY_BYTES,
+  timeoutMs = BODY_RECEIVE_TIMEOUT_MS,
+) {
   assertValidMaxBytes(maxBytes);
+  if (
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs <= 0 ||
+    timeoutMs > MAX_BODY_RECEIVE_TIMEOUT_MS
+  ) {
+    throw new RangeError(
+      `timeoutMs must be an integer between 1 and ${MAX_BODY_RECEIVE_TIMEOUT_MS}.`,
+    );
+  }
 
   if (!isJsonContentType(request.headers?.['content-type'])) {
     request.resume?.();
@@ -133,15 +156,33 @@ export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
   }
 
   const contentLengthHeader = request.headers?.['content-length'];
-  if (contentLengthHeader !== undefined) {
-    const contentLength = Number(contentLengthHeader);
+  const transferEncodingHeader = request.headers?.['transfer-encoding'];
+  if (
+    contentLengthHeader !== undefined &&
+    transferEncodingHeader !== undefined
+  ) {
+    request.resume?.();
+    return Promise.resolve({ ok: false, status: 400, error: 'bad_request' });
+  }
+  if (
+    transferEncodingHeader !== undefined &&
+    (typeof transferEncodingHeader !== 'string' ||
+      transferEncodingHeader.trim().toLowerCase() !== 'chunked')
+  ) {
+    request.resume?.();
+    return Promise.resolve({ ok: false, status: 400, error: 'bad_request' });
+  }
 
-    if (!Number.isInteger(contentLength) || contentLength < 0) {
+  if (contentLengthHeader !== undefined) {
+    if (
+      typeof contentLengthHeader !== 'string' ||
+      !/^[0-9]+$/.test(contentLengthHeader)
+    ) {
       request.resume?.();
       return Promise.resolve({ ok: false, status: 400, error: 'bad_request' });
     }
 
-    if (contentLength > maxBytes) {
+    if (BigInt(contentLengthHeader) > BigInt(maxBytes)) {
       request.resume?.();
       return Promise.resolve({
         ok: false,
@@ -155,6 +196,10 @@ export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
     let receivedBytes = 0;
     const chunks = [];
     let settled = false;
+    const bodyTimer = setTimeout(() => {
+      rejectBody(408, 'request_timeout');
+    }, timeoutMs);
+    bodyTimer.unref?.();
 
     const rejectBody = (status, error) => {
       if (settled) {
@@ -162,6 +207,7 @@ export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
       }
 
       settled = true;
+  clearTimeout(bodyTimer);
       chunks.length = 0;
       request.resume?.();
       resolveBody({ ok: false, status, error });
@@ -189,6 +235,7 @@ export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
       }
 
       settled = true;
+      clearTimeout(bodyTimer);
 
       if (receivedBytes === 0) {
         resolveBody({ ok: true, value: undefined });
@@ -215,6 +262,11 @@ export function readJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
 
     request.on('error', () => rejectBody(400, 'bad_request'));
     request.on('aborted', () => rejectBody(400, 'bad_request'));
+    request.on('close', () => {
+      if (request.complete === false) {
+        rejectBody(400, 'bad_request');
+      }
+    });
   });
 }
 
@@ -457,5 +509,9 @@ export function createApiServer(
   env = globalThis.process.env,
   options = {},
 ) {
-  return createServer(createRequestHandler(env, options));
+  const server = createServer(createRequestHandler(env, options));
+  server.requestTimeout = SERVER_REQUEST_TIMEOUT_MS;
+  server.headersTimeout = SERVER_HEADERS_TIMEOUT_MS;
+  server.keepAliveTimeout = SERVER_KEEP_ALIVE_TIMEOUT_MS;
+  return server;
 }

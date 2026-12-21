@@ -102,7 +102,9 @@ export async function superviseTestProcesses(
   options: DevOrchestratorOptions = {},
 ): Promise<void> {
   if (specs.length === 0) {
-    throw new ValidationCliError('No test processes are configured.');
+    throw new ValidationCliError(
+      'No test workflows are configured. Add a non-empty package.json test script or Cargo.toml workspace before using `stellarforge test`.',
+    );
   }
 
   for (const spec of specs) {

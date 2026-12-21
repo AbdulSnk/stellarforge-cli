@@ -12,6 +12,7 @@ import {
   collectEnvironmentRedactionPlan,
   type EnvironmentRedactionPlan,
 } from './environment.js';
+import { spawnExternalCommand } from '../process/spawn.js';
 import type { DevProcessSpec } from './project.js';
 
 interface ManagedStream {
@@ -77,7 +78,7 @@ export function defaultSpawnProcess(
   spec: DevProcessSpec,
   environment: NodeJS.ProcessEnv,
 ): ManagedChildProcess {
-  return spawn(spec.command, [...spec.args], {
+  return spawnExternalCommand(spec.command, [...spec.args], {
     cwd: spec.cwd,
     env: environment,
     shell: false,
