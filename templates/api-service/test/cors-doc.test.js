@@ -26,4 +26,7 @@ test('README documents the implemented CORS contract', () => {
   assert.match(readme, /not\*\* authentication or authorization|not authentication or authorization/i);
   assert.match(readme, /Access-Control-Allow-Methods/);
   assert.match(readme, /Access-Control-Allow-Headers/);
+  assert.match(readme, /Origin: null|opaque `?Origin: null`?/i);
+  assert.match(readme, /Vary: Origin/i);
+  assert.match(readme, /trimmed, lowercased, and de-duplicated/i);
 });

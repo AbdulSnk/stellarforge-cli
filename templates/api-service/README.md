@@ -118,7 +118,9 @@ The starter intentionally does not fabricate account, payment, contract, or tran
 
 ## CORS policy
 
-Cross-origin requests are **closed by default**. The service only reflects an `Origin` when it is explicitly listed in `API_CORS_ALLOWED_ORIGINS`; unlisted origins are rejected, and no CORS headers are added for same-origin/non-browser requests.
+Cross-origin requests are **closed by default**. The service only reflects an `Origin` when it is explicitly listed in `API_CORS_ALLOWED_ORIGINS`; opaque `Origin: null` and every unlisted origin are rejected. No wildcard or credential CORS headers are emitted.
+
+Simple responses include `Vary: Origin`. Preflight responses include `Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers`, even when the preflight is rejected. Requested header names are trimmed, lowercased, and de-duplicated; empty entries are ignored and unknown header names are rejected.
 
 - `API_CORS_ALLOWED_ORIGINS` format: comma-separated absolute origins (scheme + host + optional port), for example `https://app.example.com,https://admin.example.com`. Wildcards (`*`), credentialed origins, and non-origin values are not accepted. Remote origins must use HTTPS; plain HTTP origins are allowed only for loopback hosts (`localhost`, `127.0.0.1`, and `[::1]`), and lookalike hosts are not treated as loopback.
 - Preflight (`OPTIONS`) advertises only the methods and headers this starter actually uses:
