@@ -1,4 +1,8 @@
-export { redactSecretLikeText, REDACTED_PLACEHOLDER } from './redaction.js';
+export {
+  createSecretLikeTextRedactor,
+  redactSecretLikeText,
+  REDACTED_PLACEHOLDER,
+} from './redaction.js';
 export {
   elapsedMonotonicMs,
   formatDebugSummary,

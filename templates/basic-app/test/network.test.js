@@ -42,12 +42,103 @@ test('rejects unsupported network identifiers', () => {
 
 test('allows endpoint overrides without requiring secrets', () => {
   const config = getNetworkConfig({
+    STELLAR_NETWORK: 'LOCAL',
     STELLAR_HORIZON_URL: 'http://127.0.0.1:8000',
     STELLAR_RPC_URL: 'http://127.0.0.1:8001',
   });
 
   assert.equal(config.horizonUrl, 'http://127.0.0.1:8000');
   assert.equal(config.rpcUrl, 'http://127.0.0.1:8001');
+});
+
+test('enforces endpoint transport policy without making network requests', () => {
+  const cases = [
+    {
+      setting: 'STELLAR_HORIZON_URL',
+      network: 'local',
+      url: 'http://localhost:8000',
+      accepted: true,
+    },
+    {
+      setting: 'STELLAR_RPC_URL',
+      network: 'local',
+      url: 'http://127.0.0.1:8000/rpc',
+      accepted: true,
+    },
+    {
+      setting: 'STELLAR_HORIZON_URL',
+      network: 'local',
+      url: 'http://[::1]:8000',
+      accepted: true,
+    },
+    {
+      setting: 'STELLAR_RPC_URL',
+      network: 'testnet',
+      url: 'https://remote.example/rpc',
+      accepted: true,
+    },
+    {
+      setting: 'STELLAR_HORIZON_URL',
+      network: 'testnet',
+      url: 'http://remote.example',
+      accepted: false,
+    },
+    {
+      setting: 'STELLAR_HORIZON_URL',
+      network: 'testnet',
+      url: 'http://localhost.example',
+      accepted: false,
+    },
+    {
+      setting: 'STELLAR_RPC_URL',
+      network: 'testnet',
+      url: 'http://127.0.0.1.example/rpc',
+      accepted: false,
+    },
+    {
+      setting: 'STELLAR_HORIZON_URL',
+      network: 'testnet',
+      url: 'http://user:secret@remote.example',
+      accepted: false,
+    },
+  ];
+  const originalFetch = globalThis.fetch;
+  let requestCount = 0;
+  globalThis.fetch = () => {
+    requestCount += 1;
+    throw new Error('Endpoint validation must not make network requests.');
+  };
+
+  try {
+    for (const { setting, network, url, accepted } of cases) {
+      const env = {
+        STELLAR_NETWORK: network,
+        [setting]: url,
+      };
+
+      if (accepted) {
+        const key = setting === 'STELLAR_HORIZON_URL' ? 'horizonUrl' : 'rpcUrl';
+        assert.equal(getNetworkConfig(env)[key], url);
+      } else {
+        assert.throws(
+          () => getNetworkConfig(env),
+          (error) => {
+            assert.ok(error instanceof Error);
+            assert.match(error.message, new RegExp(setting));
+            assert.doesNotMatch(
+              error.message,
+              /secret|remote\.example|localhost\.example|127\.0\.0\.1\.example/,
+            );
+            return true;
+          },
+        );
+      }
+    }
+
+    assert.equal(requestCount, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('rejects non-http(s) protocols', () => {

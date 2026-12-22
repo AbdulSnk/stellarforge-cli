@@ -574,44 +574,77 @@ export async function readJsonBody(
     let receivedBytes = 0;
     const chunks = [];
     let exceeded = false;
+    let settled = false;
 
-    request.on('data', (chunk) => {
-      if (exceeded) return;
+    const cleanup = () => {
+      chunks.length = 0;
+      request.off?.('data', onData);
+      request.off?.('end', onEnd);
+      request.off?.('error', onError);
+      request.off?.('aborted', onAborted);
+    };
+
+    const settle = (value) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolveBody(value);
+    };
+
+    const onData = (chunk) => {
+      if (settled || exceeded) return;
       receivedBytes += chunk.length;
       if (receivedBytes > maxBytes) {
         exceeded = true;
         request.destroy();
-        sendJson(response, 413, { error: 'payload_too_large' });
-        resolveBody(null);
+        if (!response.destroyed) {
+          sendJson(response, 413, { error: 'payload_too_large' });
+        }
+        settle(null);
         return;
       }
       chunks.push(chunk);
-    });
+    };
 
-    request.on('end', () => {
-      if (exceeded) return;
+    const onEnd = () => {
+      if (settled || exceeded) return;
       try {
         const raw = new TextDecoder('utf-8', { fatal: true }).decode(
           Buffer.concat(chunks),
         );
         if (raw.trim().length === 0) {
-          resolveBody({});
+          settle({});
           return;
         }
         const parsed = JSON.parse(raw);
-        resolveBody(parsed);
+        settle(parsed);
       } catch {
-        sendJson(response, 400, { error: 'malformed_json' });
-        resolveBody(null);
+        if (!response.destroyed) {
+          sendJson(response, 400, { error: 'malformed_json' });
+        }
+        settle(null);
       }
-    });
+    };
 
-    request.on('error', () => {
-      if (!exceeded) {
-        sendJson(response, 400, { error: 'bad_request' });
-        resolveBody(null);
+    const onError = () => {
+      if (!settled && !exceeded) {
+        if (!response.destroyed) {
+          sendJson(response, 400, { error: 'bad_request' });
+        }
+        settle(null);
       }
-    });
+    };
+
+    const onAborted = () => {
+      settle(null);
+    };
+
+    request.on('data', onData);
+    request.on('end', onEnd);
+    request.on('error', onError);
+    request.on('aborted', onAborted);
   });
 }
 

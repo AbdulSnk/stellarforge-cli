@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { SubprocessCliError, ValidationCliError } from '../errors/errors.js';
 import {
   REDACTED_PLACEHOLDER,
-  redactSecretLikeText,
+  createSecretLikeTextRedactor,
 } from '../output/redaction.js';
 import { TerminalOutput } from '../output/terminal.js';
 import {
@@ -431,6 +431,7 @@ function createPrefixedLineWriter(
   let ended = false;
   const decoder = new TextDecoder('utf-8');
   let overflowReported = false;
+  const redactLine = createSecretLikeTextRedactor();
 
   const emitLine = (line: string): boolean =>
     isError ? output.warning(line) : output.info(line);
@@ -460,9 +461,11 @@ function createPrefixedLineWriter(
       return;
     }
 
-    forwarder.push(
-      `[${label}] ${redactSecretLikeText(redactEnvironmentValues(line))}`,
-    );
+    const redactedLine = redactLine(redactEnvironmentValues(line));
+    if (redactedLine.length === 0) {
+      return;
+    }
+    forwarder.push(`[${label}] ${redactedLine}`);
   };
 
   // Splits decoded text into complete lines, keeping the trailing partial

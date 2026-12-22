@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import {
   closeSync,
   fstatSync,
@@ -30,6 +30,7 @@ import {
   getBackendConfig,
   getPublicBindWarning,
   MAX_REQUEST_BODY_BYTES,
+  readJsonBody,
   validateBackendConfig,
 } from '../src/server.js';
 
@@ -728,6 +729,46 @@ test('rejects malformed JSON with 400 Bad Request', async () => {
   } finally {
     server.close();
   }
+});
+
+test('settles aborted JSON body reads without sending a response', async () => {
+  class AbortableRequest extends EventEmitter {
+    constructor() {
+      super();
+      this.headers = { 'content-type': 'application/json' };
+      this.complete = false;
+      this.destroyed = false;
+    }
+
+    destroy() {
+      this.destroyed = true;
+    }
+  }
+
+  const request = new AbortableRequest();
+  let responseWrites = 0;
+  const response = {
+    destroyed: true,
+    writeHead() {
+      responseWrites += 1;
+    },
+    end() {
+      responseWrites += 1;
+    },
+  };
+
+  const bodyPromise = readJsonBody(request, response);
+  request.emit('data', Buffer.from('{"partial":'));
+  request.emit('aborted');
+  request.emit('aborted');
+  request.emit('end');
+
+  assert.equal(await bodyPromise, null);
+  assert.equal(responseWrites, 0);
+  assert.equal(request.listenerCount('data'), 0);
+  assert.equal(request.listenerCount('end'), 0);
+  assert.equal(request.listenerCount('error'), 0);
+  assert.equal(request.listenerCount('aborted'), 0);
 });
 
 test('rejects malformed UTF-8 JSON byte sequences with 400 Bad Request', async () => {

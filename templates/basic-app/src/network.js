@@ -88,6 +88,14 @@ function validateEndpoint(label, value) {
     throw new TypeError(`${label} must include a hostname.`);
   }
 
+  const hostname = parsed.hostname.toLowerCase();
+  const loopbackHosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+  if (parsed.protocol === 'http:' && !loopbackHosts.has(hostname)) {
+    throw new TypeError(
+      `${label} must use HTTPS unless it targets a loopback host (localhost, 127.0.0.1, or [::1]).`,
+    );
+  }
+
   if (parsed.username !== '' || parsed.password !== '') {
     throw new TypeError(
       `${label} must not embed credentials; provide authentication out of band.`,
@@ -123,13 +131,6 @@ function resolvePassphrase(override, defaultValue) {
 }
 
 function assertNetworkConsistency(network, config) {
-  const defaults = SUPPORTED_NETWORKS[network];
-  if (config.networkPassphrase !== defaults.networkPassphrase) {
-    throw new TypeError(
-      `STELLAR_NETWORK_PASSPHRASE does not match the "${network}" network configuration.`,
-    );
-  }
-
   const endpointChecks = [
     ['STELLAR_HORIZON_URL', config.horizonUrl],
     ['STELLAR_RPC_URL', config.rpcUrl],

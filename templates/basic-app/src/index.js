@@ -1,32 +1,83 @@
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getNetworkConfig } from './network.js';
-
-let heartbeat;
-let stopping = false;
 
 function writeLine(stream, message) {
   stream.write(`${message}\n`);
 }
 
-function shutdown(signal) {
-  if (stopping) {
-    return;
+export function startApp(options = {}) {
+  const processState = options.processState ?? globalThis.process;
+  const stdout = options.stdout ?? processState.stdout;
+  const stderr = options.stderr ?? processState.stderr;
+  const signalSource = options.signalSource ?? processState;
+  const platform = options.platform ?? processState.platform;
+  const readNetworkConfig = options.getNetworkConfig ?? getNetworkConfig;
+  const setIntervalFn = options.setInterval ?? globalThis.setInterval;
+  const clearIntervalFn = options.clearInterval ?? globalThis.clearInterval;
+  const logger = options.logger ?? globalThis.console;
+  let heartbeat;
+  let stopping = false;
+
+  function shutdown(signal) {
+    if (stopping) {
+      return;
+    }
+
+    stopping = true;
+    if (heartbeat !== undefined) {
+      clearIntervalFn(heartbeat);
+    }
+    writeLine(stdout, `status: stopping signal=${signal}`);
   }
 
-  stopping = true;
-  if (heartbeat !== undefined) {
-    clearInterval(heartbeat);
+  signalSource.once('SIGINT', () => shutdown('SIGINT'));
+  signalSource.once('SIGTERM', () => shutdown('SIGTERM'));
+  if (platform === 'win32') {
+    signalSource.once('SIGBREAK', () => shutdown('SIGBREAK'));
   }
-  writeLine(process.stdout, `status: stopping signal=${signal}`);
-  process.exit(0);
+
+  try {
+    writeLine(stdout, 'status: starting');
+    const network = readNetworkConfig();
+
+    if (
+      typeof network.networkPassphrase !== 'string' ||
+      network.networkPassphrase.trim().length === 0
+    ) {
+      throw new Error('STELLAR_NETWORK_PASSPHRASE must not be empty.');
+    }
+
+    const horizonUrl = assertConfiguredUrl(
+      'STELLAR_HORIZON_URL',
+      network.horizonUrl,
+    );
+    const rpcUrl = assertConfiguredUrl('STELLAR_RPC_URL', network.rpcUrl);
+
+    heartbeat = setIntervalFn(() => {}, 60_000);
+
+    writeLine(stdout, 'status: ready');
+    writeLine(stdout, 'app: {{projectName}}');
+    writeLine(
+      stdout,
+      'info: Configured for Stellar Testnet. No listening socket is opened.',
+    );
+    writeLine(stdout, `horizonUrl: ${horizonUrl}`);
+    writeLine(stdout, `rpcUrl: ${rpcUrl}`);
+
+    logger.log(
+      `{{projectName}} is configured for the ${network.network} Stellar network.`,
+    );
+    logger.log(`Horizon: ${network.horizonUrl}`);
+    logger.log(`RPC: ${network.rpcUrl}`);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : 'Unknown startup failure.';
+    writeLine(stderr, 'status: failed');
+    writeLine(stderr, `error: ${message}`);
+    processState.exitCode = 1;
+  }
 }
-
-process.once('SIGINT', () => {
-  shutdown('SIGINT');
-});
-
-process.once('SIGTERM', () => {
-  shutdown('SIGTERM');
-});
 
 function assertConfiguredUrl(name, value) {
   let url;
@@ -43,43 +94,10 @@ function assertConfiguredUrl(name, value) {
   return url.toString().replace(/\/$/, '');
 }
 
-try {
-  writeLine(process.stdout, 'status: starting');
-  const network = getNetworkConfig();
+const entryPoint = globalThis.process.argv[1]
+  ? resolve(globalThis.process.argv[1])
+  : undefined;
 
-  if (
-    typeof network.networkPassphrase !== 'string' ||
-    network.networkPassphrase.trim().length === 0
-  ) {
-    throw new Error('STELLAR_NETWORK_PASSPHRASE must not be empty.');
-  }
-
-  const horizonUrl = assertConfiguredUrl(
-    'STELLAR_HORIZON_URL',
-    network.horizonUrl,
-  );
-  const rpcUrl = assertConfiguredUrl('STELLAR_RPC_URL', network.rpcUrl);
-
-  heartbeat = setInterval(() => {}, 60_000);
-
-  writeLine(process.stdout, 'status: ready');
-  writeLine(process.stdout, `app: {{projectName}}`);
-  writeLine(
-    process.stdout,
-    'info: Configured for Stellar Testnet. No listening socket is opened.',
-  );
-  writeLine(process.stdout, `horizonUrl: ${horizonUrl}`);
-  writeLine(process.stdout, `rpcUrl: ${rpcUrl}`);
-
-  globalThis.console.log(
-    `{{projectName}} is configured for the ${network.network} Stellar network.`,
-  );
-  globalThis.console.log(`Horizon: ${network.horizonUrl}`);
-  globalThis.console.log(`RPC: ${network.rpcUrl}`);
-} catch (error) {
-  const message =
-    error instanceof Error ? error.message : 'Unknown startup failure.';
-  writeLine(process.stderr, 'status: failed');
-  writeLine(process.stderr, `error: ${message}`);
-  process.exit(1);
+if (entryPoint && fileURLToPath(import.meta.url) === entryPoint) {
+  startApp();
 }

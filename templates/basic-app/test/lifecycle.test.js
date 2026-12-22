@@ -1,15 +1,43 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { startApp } from '../src/index.js';
 
 const indexPath = fileURLToPath(new URL('../src/index.js', import.meta.url));
 const projectName = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
 ).name;
 const READY_TIMEOUT_MS = 15_000;
+
+function createBackpressuredWritable() {
+  const chunks = [];
+  const pendingWrites = [];
+  const stream = new Writable({
+    highWaterMark: 1,
+    write(chunk, _encoding, callback) {
+      chunks.push(chunk.toString());
+      pendingWrites.push(callback);
+    },
+  });
+
+  return {
+    stream,
+    get output() {
+      return chunks.join('');
+    },
+    async drain() {
+      while (pendingWrites.length > 0) {
+        const completeWrite = pendingWrites.shift();
+        completeWrite();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    },
+  };
+}
 
 async function waitForReady(child, getOutput) {
   await new Promise((resolve, reject) => {
@@ -58,6 +86,78 @@ async function ensureChildExited(child) {
     // The process already exited or could not be signalled; nothing else to clean.
   }
 }
+
+test('drains shutdown output and handles injected signals idempotently', async () => {
+  const output = createBackpressuredWritable();
+  const signalSource = new EventEmitter();
+  const processState = { exitCode: undefined };
+  const heartbeat = {};
+  let clearCount = 0;
+
+  startApp({
+    stdout: output.stream,
+    stderr: new Writable({
+      write(_chunk, _encoding, callback) {
+        callback();
+      },
+    }),
+    signalSource,
+    platform: 'win32',
+    processState,
+    getNetworkConfig: () => ({
+      network: 'testnet',
+      networkPassphrase: 'Test SDF Network ; September 2015',
+      horizonUrl: 'https://horizon-testnet.stellar.org',
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+    }),
+    setInterval: () => heartbeat,
+    clearInterval: (timer) => {
+      assert.equal(timer, heartbeat);
+      clearCount += 1;
+    },
+    logger: { log() {} },
+  });
+
+  assert.equal(output.stream.writableNeedDrain, true);
+  signalSource.emit('SIGBREAK');
+  signalSource.emit('SIGTERM');
+  assert.equal(clearCount, 1);
+  assert.equal(output.stream.writableNeedDrain, true);
+
+  await output.drain();
+
+  assert.match(output.output, /^status: stopping signal=SIGBREAK$/m);
+  assert.equal((output.output.match(/^status: stopping /gm) ?? []).length, 1);
+  assert.equal(processState.exitCode, undefined);
+});
+
+test('drains startup failure output before natural non-zero exit', async () => {
+  const output = createBackpressuredWritable();
+  const processState = { exitCode: undefined };
+
+  startApp({
+    stdout: new Writable({
+      write(_chunk, _encoding, callback) {
+        callback();
+      },
+    }),
+    stderr: output.stream,
+    signalSource: new EventEmitter(),
+    platform: 'linux',
+    processState,
+    getNetworkConfig: () => {
+      throw new Error('Invalid test configuration.');
+    },
+    logger: { log() {} },
+  });
+
+  assert.equal(processState.exitCode, 1);
+  assert.equal(output.stream.writableNeedDrain, true);
+  await output.drain();
+
+  assert.match(output.output, /^status: failed$/m);
+  assert.match(output.output, /^error: Invalid test configuration\.$/m);
+});
 
 test('emits deterministic startup status and shuts down gracefully on SIGTERM', async () => {
   const child = spawn(process.execPath, [indexPath], {

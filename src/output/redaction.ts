@@ -16,6 +16,8 @@ const CLOUD_API_KEY =
 const MAX_REDACTION_INPUT_LENGTH = 8192;
 const SENSITIVE_ASSIGNMENT =
   /(^|[^A-Za-z0-9_-])((?:secret(?:[ _-]?key)?|private[ _-]?key|seed(?:[ _-]?phrase)?|mnemonic|password|passphrase|api[ _-]?key|api[ _-]?token|authorization|auth(?:[ _-]?token)?|(?:access|refresh|id)[ _-]?token|client[ _-]?secret|signing[ _-]?key|jwt|signature|sig|token)["']?\s*[:=]\s*)\S.*$/gi;
+const SENSITIVE_EMPTY_ASSIGNMENT =
+  /(^|[^A-Za-z0-9_-])((?:secret(?:[ _-]?key)?|private[ _-]?key|seed(?:[ _-]?phrase)?|mnemonic|password|passphrase|api[ _-]?key|api[ _-]?token|authorization|auth(?:[ _-]?token)?|(?:access|refresh|id)[ _-]?token|client[ _-]?secret|signing[ _-]?key|jwt|signature|sig|token)["']?\s*[:=]\s*)$/gi;
 const BEARER_CREDENTIAL = /\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi;
 const TOKEN_LITERAL = /\btok_[A-Za-z0-9_-]+\b/gi;
 const TOKEN_QUERY_KEY =
@@ -70,6 +72,7 @@ export function redactSecretLikeText(line: string): string {
   return redactUrls(bounded)
     .replace(STELLAR_SECRET_STRKEY, REDACTED_PLACEHOLDER)
     .replace(BEARER_CREDENTIAL, '$1' + REDACTED_PLACEHOLDER)
+    .replace(SENSITIVE_EMPTY_ASSIGNMENT, '$1$2' + REDACTED_PLACEHOLDER)
     .replace(SENSITIVE_ASSIGNMENT, '$1$2' + REDACTED_PLACEHOLDER)
     .replace(TOKEN_LITERAL, REDACTED_PLACEHOLDER)
     .replace(GITHUB_TOKEN, REDACTED_PLACEHOLDER)
@@ -78,4 +81,30 @@ export function redactSecretLikeText(line: string): string {
     .replace(CLOUD_API_KEY, REDACTED_PLACEHOLDER)
     .split(REDACTED_ASSIGNMENT_MARKER)
     .join('=');
+}
+
+export function createSecretLikeTextRedactor(): (line: string) => string {
+  let suppressNextValueLine = false;
+
+  return (line: string): string => {
+    if (suppressNextValueLine) {
+      if (line.trim().length === 0) {
+        return '';
+      }
+      suppressNextValueLine = false;
+      return REDACTED_PLACEHOLDER;
+    }
+
+    const bounded =
+      line.length > MAX_REDACTION_INPUT_LENGTH
+        ? line.slice(0, MAX_REDACTION_INPUT_LENGTH)
+        : line;
+
+    SENSITIVE_EMPTY_ASSIGNMENT.lastIndex = 0;
+    if (SENSITIVE_EMPTY_ASSIGNMENT.test(bounded)) {
+      suppressNextValueLine = true;
+    }
+
+    return redactSecretLikeText(bounded);
+  };
 }

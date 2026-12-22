@@ -5,6 +5,7 @@ import {
 } from '../src/diagnostics/process.js';
 import {
   REDACTED_PLACEHOLDER,
+  createSecretLikeTextRedactor,
   redactSecretLikeText,
 } from '../src/output/index.js';
 import {
@@ -31,6 +32,14 @@ describe('secret-like text redaction', () => {
     expect(redactSecretLikeText('mnemonic=one two three')).toBe(
       `mnemonic=${REDACTED_PLACEHOLDER}`,
     );
+  });
+
+  it('redacts a sensitive label whose value starts on the next line', () => {
+    const redactor = createSecretLikeTextRedactor();
+
+    expect(redactor('mnemonic:')).toBe(`mnemonic:${REDACTED_PLACEHOLDER}`);
+    expect(redactor('word1 word2 word3')).toBe(REDACTED_PLACEHOLDER);
+    expect(redactor('status: ready')).toBe('status: ready');
   });
 
   it.each([
