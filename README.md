@@ -262,8 +262,7 @@ Do not disclose suspected vulnerabilities in public issues. Follow [SECURITY.md]
 
 StellarForge CLI is one component of the broader **StellarForge** open-source developer-tooling initiative.
 
-The root `DigiNodes/StellarForge` repository coordinates ecosystem-level architecture, governance, documentation, and roadmap decisions. Additional module repositories will be linked here only when they actually exist and have an established role.
-
+The root `DigiNodes/StellarForge` repository coordinates ecosystem-level architecture, governance, documentation, and 
 ---
 
 ## License
