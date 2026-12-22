@@ -220,16 +220,19 @@ Do not pass:
 
 StellarForge delegates signing to Stellar CLI identity management.
 
+The identity alias must exist in Stellar CLI and be funded on Testnet. For the Testnet-only identity creation, funding, verification sequence, and safe remediation, see the [Testnet identity and funding prerequisites](../guides/testnet-prerequisites.md).
+
 ## Deployment rejects Wasm artifact
 
 The deployment preflight and resolver reject invalid build artifacts locally before any external subprocess is started:
 
 - **Missing artifact:** run `stellar contract build` to compile the contract.
 - **Empty file or directory:** the artifact at `target/wasm32v1-none/release/stellarforge-starter-contract.wasm` must be a non-empty regular file, not a directory or empty file.
-- **Unexpected file format:** the artifact must start with the canonical WebAssembly v1 header (`\0asm` magic number and version `1`). Plain text, JSON, shell scripts, or other binary formats are rejected.
+- **Unexpected file format:** the artifact must start with the canonical WebAssembly v1 header (`\0asm` magic number and version `1`) and validate as a WebAssembly module with the built-in offline Node.js WebAssembly engine. Plain text, JSON, shell scripts, malformed modules, or other binary formats are rejected.
+- **Incompatible Soroban artifact:** a generic valid Wasm module is not accepted. The artifact must carry Soroban contract metadata custom sections (`contractspecv0` or `contractenvmetav0`) produced by the generated `wasm32v1-none` smart-contract build; rebuild with `stellar contract build` from the generated project.
 - **Oversized artifact:** the artifact exceeds the documented Soroban contract size limit of 128 KiB (131,072 bytes). Run `stellar contract optimize` to strip symbols and optimize the Wasm binary.
 - **Symlink or workspace escape:** symbolic links and paths escaping the project root are rejected for security.
-- **Stale artifact:** the artifact is older than the contract sources; recompile with `stellar contract build`.
+- **Stale artifact:** a supported build input is newer than the artifact, or its bounded content fingerprint no longer matches the recorded freshness baseline. Supported inputs include `Cargo.toml`, optional `Cargo.lock`, optional `rust-toolchain` and `rust-toolchain.toml`, optional `.cargo/config` and `.cargo/config.toml`, and files under `contracts/`. This detection also works when timestamps are preserved or coarse; recompile with `stellar contract build`.
 
 ## Stellar CLI deployment fails
 
@@ -242,10 +245,12 @@ stellarforge doctor
 Then verify that:
 
 - Stellar CLI is installed and usable;
-- the named identity exists in Stellar CLI;
+- the named identity exists in Stellar CLI and is funded on Testnet;
 - the project contains `Cargo.toml`;
 - the selected network is `testnet`;
 - the local environment can reach the required Stellar Testnet services.
+
+See [Testnet identity and funding prerequisites](../guides/testnet-prerequisites.md) for safe identity creation, funding, verification, and remediation without exposing secrets.
 
 A failed external process returns exit category `3`.
 

@@ -1,4 +1,5 @@
-﻿import {
+﻿import { createHash } from 'node:crypto';
+import {
   accessSync,
   closeSync,
   constants,
@@ -9,6 +10,7 @@
   readSync,
   readdirSync,
   realpathSync,
+  writeSync,
   type Dirent,
   type Stats,
 } from 'node:fs';
@@ -41,6 +43,51 @@ export const WASM_MAGIC_BYTES = Buffer.from([0x00, 0x61, 0x73, 0x6d]);
 
 export const MAX_CONTRACT_SOURCE_DEPTH = 32;
 export const MAX_CONTRACT_SOURCE_ENTRIES = 4_096;
+
+export const SUPPORTED_TOOLCHAIN_INPUT_FILES = [
+  'rust-toolchain',
+  'rust-toolchain.toml',
+] as const;
+
+export const SUPPORTED_CARGO_CONFIG_INPUT_FILES = [
+  '.cargo/config',
+  '.cargo/config.toml',
+] as const;
+
+export const SUPPORTED_ROOT_BUILD_INPUT_FILES = [
+  'Cargo.toml',
+  'Cargo.lock',
+  ...SUPPORTED_TOOLCHAIN_INPUT_FILES,
+  ...SUPPORTED_CARGO_CONFIG_INPUT_FILES,
+  'build.rs',
+] as const;
+
+export const MAX_BUILD_INPUT_FILE_BYTES = 8 * 1024 * 1024;
+export const MAX_BUILD_INPUT_TOTAL_BYTES = 64 * 1024 * 1024;
+export const MAX_ARTIFACT_FRESHNESS_SIDECAR_BYTES = 4 * 1024;
+export const ARTIFACT_FRESHNESS_SIDECAR_PATH = `${GENERATED_WASM_ARTIFACT_PATH}.freshness.json`;
+export const SOROBAN_CONTRACT_SPEC_SECTION = 'contractspecv0';
+export const SOROBAN_CONTRACT_ENV_META_SECTION = 'contractenvmetav0';
+
+const BUILD_INPUT_FINGERPRINT_PREFIX = 'stellarforge-build-inputs-v1';
+
+interface BuildInputFile {
+  readonly relativePath: string;
+  readonly path: string;
+  readonly stat: Stats;
+}
+
+interface BuildInputFingerprint {
+  readonly digest: string;
+  readonly newestMtimeMs: number;
+}
+
+interface ArtifactFreshnessRecord {
+  readonly version: 1;
+  readonly artifactSha256: string;
+  readonly inputsSha256: string;
+  readonly artifactMtimeMs: number;
+}
 
 function inspectSourceStat(path: string): Stats | undefined {
   try {
@@ -113,15 +160,25 @@ function sortedDirectoryEntries(
   return sorted;
 }
 
-function collectContractSourceStats(projectRoot: string): readonly Stats[] {
-  const stats: Stats[] = [];
-  const manifestStat = inspectSourceStat(resolve(projectRoot, 'Cargo.toml'));
-  if (
-    manifestStat !== undefined &&
-    !manifestStat.isSymbolicLink() &&
-    manifestStat.isFile()
-  ) {
-    stats.push(manifestStat);
+function normalizeRelativePath(projectRoot: string, path: string): string {
+  return relative(projectRoot, path).split(/[\\/]/).join('/');
+}
+
+function collectBuildInputFiles(
+  projectRoot: string,
+): readonly BuildInputFile[] {
+  const files: BuildInputFile[] = [];
+
+  for (const rootInput of SUPPORTED_ROOT_BUILD_INPUT_FILES) {
+    const inputPath = resolve(projectRoot, rootInput);
+    const inputStat = inspectSourceStat(inputPath);
+    if (
+      inputStat !== undefined &&
+      !inputStat.isSymbolicLink() &&
+      inputStat.isFile()
+    ) {
+      files.push({ relativePath: rootInput, path: inputPath, stat: inputStat });
+    }
   }
 
   const remaining = { count: 0 };
@@ -148,12 +205,342 @@ function collectContractSourceStats(projectRoot: string): readonly Stats[] {
       if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
         continue;
       }
-      stats.push(entryStat);
+      files.push({
+        relativePath: normalizeRelativePath(projectRoot, entryPath),
+        path: entryPath,
+        stat: entryStat,
+      });
     }
   };
 
   visit(resolve(projectRoot, 'contracts'), 0);
-  return stats;
+
+  return files.sort((left, right) =>
+    left.relativePath < right.relativePath
+      ? -1
+      : left.relativePath > right.relativePath
+        ? 1
+        : 0,
+  );
+}
+
+function noFollowOpenFlag(): number {
+  return typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+}
+
+function buildInputsChangedError(): ValidationCliError {
+  return new ValidationCliError(
+    'Contract build inputs changed during freshness verification. Retry the deployment check.',
+  );
+}
+
+function hashBuildInputFile(
+  file: BuildInputFile,
+  budget: { remainingBytes: number },
+): string {
+  if (file.stat.size > MAX_BUILD_INPUT_FILE_BYTES) {
+    throw new ValidationCliError(
+      `A contract build input exceeds the safe freshness inspection limit of ${MAX_BUILD_INPUT_FILE_BYTES} bytes. Remove generated or unrelated large files from the contract build inputs and retry.`,
+    );
+  }
+  if (budget.remainingBytes < file.stat.size) {
+    throw new ValidationCliError(
+      `Contract build inputs exceed the safe aggregate freshness inspection limit of ${MAX_BUILD_INPUT_TOTAL_BYTES} bytes. Remove generated or unrelated files from the contract build inputs and retry.`,
+    );
+  }
+
+  let fd: number | undefined;
+  try {
+    fd = openSync(file.path, constants.O_RDONLY | noFollowOpenFlag());
+    const openedStat = fstatSync(fd);
+    if (
+      !openedStat.isFile() ||
+      openedStat.isSymbolicLink() ||
+      !sameFileIdentity(file.stat, openedStat) ||
+      !sameFileMetadata(file.stat, openedStat)
+    ) {
+      throw buildInputsChangedError();
+    }
+
+    const bytes = Buffer.alloc(file.stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const bytesRead = readSync(
+        fd,
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (bytesRead <= 0) {
+        throw buildInputsChangedError();
+      }
+      offset += bytesRead;
+    }
+
+    const afterReadStat = fstatSync(fd);
+    if (!sameOpenedFile(openedStat, afterReadStat)) {
+      throw buildInputsChangedError();
+    }
+
+    budget.remainingBytes -= file.stat.size;
+    return createHash('sha256').update(bytes).digest('hex');
+  } catch (error) {
+    if (error instanceof ValidationCliError) {
+      throw error;
+    }
+    throw new ValidationCliError(
+      'Contract build inputs could not be inspected safely. Check file permissions and retry.',
+      { cause: error },
+    );
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore descriptor close errors.
+      }
+    }
+  }
+}
+
+function computeBuildInputFingerprint(
+  files: readonly BuildInputFile[],
+): BuildInputFingerprint {
+  const hash = createHash('sha256');
+  hash.update(`${BUILD_INPUT_FINGERPRINT_PREFIX}\0`);
+  const budget = { remainingBytes: MAX_BUILD_INPUT_TOTAL_BYTES };
+  let newestMtimeMs = Number.NEGATIVE_INFINITY;
+
+  for (const file of files) {
+    const fileDigest = hashBuildInputFile(file, budget);
+    hash.update(file.relativePath);
+    hash.update('\0');
+    hash.update(String(file.stat.size));
+    hash.update('\0');
+    hash.update(fileDigest);
+    hash.update('\0');
+    if (file.stat.mtimeMs > newestMtimeMs) {
+      newestMtimeMs = file.stat.mtimeMs;
+    }
+  }
+
+  return { digest: hash.digest('hex'), newestMtimeMs };
+}
+
+function invalidFreshnessMetadataError(): ValidationCliError {
+  return new ValidationCliError(
+    'The generated Wasm freshness metadata is invalid. Run `stellar contract build` before deploying.',
+  );
+}
+
+function isFreshnessRecord(value: unknown): value is ArtifactFreshnessRecord {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    record.version === 1 &&
+    typeof record.artifactSha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(record.artifactSha256) &&
+    typeof record.inputsSha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(record.inputsSha256) &&
+    typeof record.artifactMtimeMs === 'number' &&
+    Number.isFinite(record.artifactMtimeMs)
+  );
+}
+
+function readFreshnessRecord(
+  projectRoot: string,
+): ArtifactFreshnessRecord | undefined {
+  const sidecarPath = resolve(projectRoot, ARTIFACT_FRESHNESS_SIDECAR_PATH);
+  let sidecarStat: Stats | undefined;
+  try {
+    sidecarStat = lstatSync(sidecarPath);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    ) {
+      return undefined;
+    }
+    throw invalidFreshnessMetadataError();
+  }
+
+  if (
+    sidecarStat.isSymbolicLink() ||
+    !sidecarStat.isFile() ||
+    sidecarStat.size <= 0 ||
+    sidecarStat.size > MAX_ARTIFACT_FRESHNESS_SIDECAR_BYTES
+  ) {
+    throw invalidFreshnessMetadataError();
+  }
+
+  let fd: number | undefined;
+  try {
+    fd = openSync(sidecarPath, constants.O_RDONLY | noFollowOpenFlag());
+    const openedStat = fstatSync(fd);
+    if (
+      !openedStat.isFile() ||
+      openedStat.isSymbolicLink() ||
+      !sameFileIdentity(sidecarStat, openedStat) ||
+      !sameFileMetadata(sidecarStat, openedStat)
+    ) {
+      throw invalidFreshnessMetadataError();
+    }
+
+    const bytes = Buffer.alloc(openedStat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const bytesRead = readSync(
+        fd,
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (bytesRead <= 0) {
+        throw invalidFreshnessMetadataError();
+      }
+      offset += bytesRead;
+    }
+
+    const afterReadStat = fstatSync(fd);
+    if (!sameOpenedFile(openedStat, afterReadStat)) {
+      throw invalidFreshnessMetadataError();
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bytes.toString('utf8'));
+    } catch {
+      throw invalidFreshnessMetadataError();
+    }
+    if (!isFreshnessRecord(parsed)) {
+      throw invalidFreshnessMetadataError();
+    }
+    return parsed;
+  } catch (error) {
+    if (error instanceof ValidationCliError) {
+      throw error;
+    }
+    throw invalidFreshnessMetadataError();
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore descriptor close errors.
+      }
+    }
+  }
+}
+
+function writeFreshnessRecord(
+  projectRoot: string,
+  record: ArtifactFreshnessRecord,
+): void {
+  const sidecarPath = resolve(projectRoot, ARTIFACT_FRESHNESS_SIDECAR_PATH);
+  let existingStat: Stats | undefined;
+  try {
+    existingStat = lstatSync(sidecarPath);
+  } catch (error) {
+    if (!(
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    )) {
+      throw new ValidationCliError(
+        'The generated Wasm freshness metadata could not be recorded safely. Check target directory permissions and retry.',
+      );
+    }
+  }
+  if (
+    existingStat !== undefined &&
+    (existingStat.isSymbolicLink() || !existingStat.isFile())
+  ) {
+    throw invalidFreshnessMetadataError();
+  }
+
+  const payload = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
+  let fd: number | undefined;
+  try {
+    fd = openSync(
+      sidecarPath,
+      constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_TRUNC |
+        noFollowOpenFlag(),
+      0o600,
+    );
+    const openedStat = fstatSync(fd);
+    if (!openedStat.isFile() || openedStat.isSymbolicLink()) {
+      throw invalidFreshnessMetadataError();
+    }
+    let offset = 0;
+    while (offset < payload.length) {
+      const bytesWritten = writeSync(
+        fd,
+        payload,
+        offset,
+        payload.length - offset,
+        offset,
+      );
+      if (bytesWritten <= 0) {
+        throw new ValidationCliError(
+          'The generated Wasm freshness metadata could not be recorded safely. Check target directory permissions and retry.',
+        );
+      }
+      offset += bytesWritten;
+    }
+  } catch (error) {
+    if (error instanceof ValidationCliError) {
+      throw error;
+    }
+    throw new ValidationCliError(
+      'The generated Wasm freshness metadata could not be recorded safely. Check target directory permissions and retry.',
+      { cause: error },
+    );
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore descriptor close errors.
+      }
+    }
+  }
+}
+
+function validateSorobanCompatibility(artifactBytes: Buffer): void {
+  let module: WebAssembly.Module;
+  try {
+    const wasmBytes = new Uint8Array(artifactBytes.length);
+    wasmBytes.set(artifactBytes);
+    module = new WebAssembly.Module(wasmBytes.buffer);
+  } catch {
+    throw new ValidationCliError(
+      `The generated Wasm artifact at ${GENERATED_WASM_ARTIFACT_PATH} is not a valid WebAssembly binary. Run \`stellar contract build\` before deploying.`,
+    );
+  }
+
+  const contractSpecSections = WebAssembly.Module.customSections(
+    module,
+    SOROBAN_CONTRACT_SPEC_SECTION,
+  );
+  const contractEnvMetaSections = WebAssembly.Module.customSections(
+    module,
+    SOROBAN_CONTRACT_ENV_META_SECTION,
+  );
+  if (
+    contractSpecSections.length === 0 &&
+    contractEnvMetaSections.length === 0
+  ) {
+    throw new ValidationCliError(
+      `The generated Wasm artifact at ${GENERATED_WASM_ARTIFACT_PATH} is not a compatible Soroban contract for the wasm32v1-none target. Run \`stellar contract build\` from the generated smart-contract workspace before deploying.`,
+    );
+  }
 }
 
 /**
@@ -416,12 +803,10 @@ export function validateGeneratedWasmArtifact(projectRoot: string): void {
     );
   }
 
-  const headerBuffer = Buffer.alloc(WASM_HEADER_SIZE_BYTES);
+  let artifactBytes: Buffer;
   let fd: number | undefined;
   try {
-    const noFollowFlag =
-      typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
-    fd = openSync(artifactPath, constants.O_RDONLY | noFollowFlag);
+    fd = openSync(artifactPath, constants.O_RDONLY | noFollowOpenFlag());
     const openedStat = fstatSync(fd);
     if (
       !openedStat.isFile() ||
@@ -452,15 +837,30 @@ export function validateGeneratedWasmArtifact(projectRoot: string): void {
       openedStat,
     );
 
-    const bytesRead = readSync(fd, headerBuffer, 0, WASM_HEADER_SIZE_BYTES, 0);
-    if (
-      bytesRead < WASM_HEADER_SIZE_BYTES ||
-      !headerBuffer.equals(WASM_MAGIC_HEADER)
-    ) {
+    const bytes = Buffer.alloc(openedStat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const bytesRead = readSync(
+        fd,
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (bytesRead <= 0) {
+        throw new ValidationCliError(
+          `The generated Wasm artifact at ${GENERATED_WASM_ARTIFACT_PATH} is not a valid WebAssembly binary. Run \`stellar contract build\` before deploying.`,
+        );
+      }
+      offset += bytesRead;
+    }
+    if (!bytes.subarray(0, WASM_HEADER_SIZE_BYTES).equals(WASM_MAGIC_HEADER)) {
       throw new ValidationCliError(
         `The generated Wasm artifact at ${GENERATED_WASM_ARTIFACT_PATH} is not a valid WebAssembly binary. Run \`stellar contract build\` before deploying.`,
       );
     }
+
+    validateSorobanCompatibility(bytes);
 
     const afterReadStat = fstatSync(fd);
     if (!sameOpenedFile(openedStat, afterReadStat)) {
@@ -473,6 +873,7 @@ export function validateGeneratedWasmArtifact(projectRoot: string): void {
       realArtifactPath,
       openedStat,
     );
+    artifactBytes = bytes;
   } catch (error) {
     if (error instanceof ValidationCliError) {
       throw error;
@@ -491,12 +892,41 @@ export function validateGeneratedWasmArtifact(projectRoot: string): void {
     }
   }
 
-  for (const sourceStat of collectContractSourceStats(projectRoot)) {
-    if (sourceStat.mtimeMs > artifactStat.mtimeMs) {
+  const buildInputs = collectBuildInputFiles(projectRoot);
+  const inputFingerprint = computeBuildInputFingerprint(buildInputs);
+  if (inputFingerprint.newestMtimeMs > artifactStat.mtimeMs) {
+    throw new ValidationCliError(
+      'The generated Wasm artifact is stale. Run `stellar contract build` after the latest contract source changes.',
+    );
+  }
+
+  const currentRecord: ArtifactFreshnessRecord = {
+    version: 1,
+    artifactSha256: createHash('sha256').update(artifactBytes).digest('hex'),
+    inputsSha256: inputFingerprint.digest,
+    artifactMtimeMs: artifactStat.mtimeMs,
+  };
+  const existingRecord = readFreshnessRecord(projectRoot);
+  if (existingRecord !== undefined) {
+    const sameArtifact =
+      existingRecord.artifactSha256 === currentRecord.artifactSha256 &&
+      existingRecord.artifactMtimeMs === currentRecord.artifactMtimeMs;
+    if (
+      sameArtifact &&
+      existingRecord.inputsSha256 !== currentRecord.inputsSha256
+    ) {
       throw new ValidationCliError(
         'The generated Wasm artifact is stale. Run `stellar contract build` after the latest contract source changes.',
       );
     }
+    if (
+      !sameArtifact ||
+      existingRecord.inputsSha256 !== currentRecord.inputsSha256
+    ) {
+      writeFreshnessRecord(projectRoot, currentRecord);
+    }
+  } else {
+    writeFreshnessRecord(projectRoot, currentRecord);
   }
 }
 

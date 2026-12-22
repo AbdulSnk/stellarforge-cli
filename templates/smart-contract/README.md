@@ -59,7 +59,21 @@ That command compiles the `stellarforge-starter-contract` crate for the `wasm32v
 target/wasm32v1-none/release/stellarforge-starter-contract.wasm
 ```
 
-`stellarforge deploy` requires this prebuilt artifact and verifies that exact path before invoking the Stellar CLI; it does not build the contract for you.
+`stellarforge deploy` requires this prebuilt artifact and verifies that exact path before invoking the Stellar CLI; it does not build the contract for you. The artifact must be a valid WebAssembly module carrying the Soroban contract metadata emitted by this `wasm32v1-none` build, not a generic Wasm module.
+
+## Testnet identity and funding prerequisites
+
+Deployment is Testnet-only. StellarForge accepts only a named Stellar CLI identity alias in `stellarforge.config.json` or `--source`. Create and fund a local identity on Testnet, then verify its public address:
+
+```bash
+stellar keys generate <local-identity> --network testnet --fund
+stellar keys fund <local-identity> --network testnet
+stellar keys address <local-identity>
+```
+
+Replace `<local-identity>` with an alias matching `^[A-Za-z][A-Za-z0-9_-]{0,63}$`, such as `deployer`. `stellar keys address` prints the public `G...` Testnet address. Keep enough Testnet XLM for fees and contract storage; Friendbot is Testnet-only.
+
+Never put secret keys (`S...`), seed phrases, or private key material in `stellarforge.config.json`, README files, logs, issues, chat, or shell commands. Do not paste seed phrases into any shared channel. If an identity is missing or unfunded, fund it with Testnet Friendbot and retry; if an alias is rejected, use a named alias rather than a raw key or path. If a deployment network is rejected, use `--network testnet`. For the full safe remediation sequence, see the repository's Stellar Testnet identity and funding prerequisites guide.
 
 ## Testnet deployment
 
@@ -88,7 +102,9 @@ stellar contract invoke \
 - Missing target: `rustup target add wasm32v1-none`, then verify with `rustup target list --installed`.
 - Missing or unsupported Rust toolchain: install Rust 1.84.0 (for example with `rustup toolchain install 1.84.0`), verify with `rustc --version`, and run `stellarforge doctor`.
 - Missing or unsupported Stellar CLI: install or update to 27.1.0 or newer, then verify with `stellar version --only-version`.
-- Missing or stale artifact after source changes: run `stellar contract build` again and confirm `target/wasm32v1-none/release/stellarforge-starter-contract.wasm` exists and is newer than your contract sources.
+- Missing or stale artifact after source changes: run `stellar contract build` again and confirm `target/wasm32v1-none/release/stellarforge-starter-contract.wasm` exists and is fresher than `Cargo.toml`, `Cargo.lock`, `rust-toolchain`, `rust-toolchain.toml`, `.cargo/config`, `.cargo/config.toml`, and the files under `contracts/`. StellarForge checks both timestamps and a bounded content fingerprint of these build inputs, so changes are detected even when timestamps are preserved or coarse.
+- Incompatible Wasm artifact: a generic valid Wasm module is rejected. Rebuild with `stellar contract build` so the artifact contains the Soroban metadata sections produced for `wasm32v1-none`.
+- Unfunded or missing identity: create and fund a Testnet identity with `stellar keys generate <local-identity> --network testnet --fund` (or `stellar keys fund <local-identity> --network testnet`), and verify the public address with `stellar keys address <local-identity>` without exposing secret keys or seed phrases.
 - The Wasm artifact path must be a regular file inside this workspace; do not replace it with a symbolic link or an arbitrary filesystem path.
 
 ## Dependency and lockfile policy

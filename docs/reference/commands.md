@@ -260,7 +260,9 @@ stellar contract deploy --wasm target/wasm32v1-none/release/stellarforge-starter
 
 No shell interpolation is used. Signing material remains under Stellar CLI identity management.
 
-The generated Wasm artifact (`target/wasm32v1-none/release/stellarforge-starter-contract.wasm`) must be a regular, non-empty WebAssembly v1 binary (`\0asm` magic header and version 1) located within the canonical project workspace. It must not exceed the documented Soroban contract size limit of 128 KiB (131,072 bytes). Directory paths, symlinks, symlinks escaping the workspace, empty files, oversized files, and unexpected binary or text formats fail locally with exit code `2` before any subprocess is started.
+The generated Wasm artifact (`target/wasm32v1-none/release/stellarforge-starter-contract.wasm`) must be a regular, non-empty WebAssembly v1 binary (`\0asm` magic header and version 1) located within the canonical project workspace. It must also pass offline validation with the built-in Node.js WebAssembly engine and carry Soroban contract metadata custom sections produced by the generated `wasm32v1-none` smart-contract build (`contractspecv0` or `contractenvmetav0`); generic Wasm modules are rejected. It must not exceed the documented Soroban contract size limit of 128 KiB (131,072 bytes). Directory paths, symlinks, symlinks escaping the workspace, empty files, oversized files, and unexpected binary or text formats fail locally with exit code `2` before any subprocess is started.
+
+Artifact freshness covers `Cargo.toml`, optional `Cargo.lock`, optional toolchain selection files (`rust-toolchain` and `rust-toolchain.toml`), optional Cargo build configuration (`.cargo/config` and `.cargo/config.toml`), optional root `build.rs`, and files under `contracts/`. Validation bounds traversal, entry counts, and hashing work, rejects inputs newer than the artifact, and records a deterministic content fingerprint baseline adjacent to the artifact so content changes are still rejected when timestamps are preserved or coarse. Freshness errors never include source contents or absolute paths.
 
 Deployment output is validated against the official Stellar contract identifier format (`C...`, 56 characters Base32). Malformed, truncated, missing, or multiple conflicting contract IDs cannot be mistaken for deployment success.
 
@@ -334,7 +336,7 @@ Before the Stellar CLI deployment subprocess starts, `stellarforge deploy` runs 
 - the project contains a supported Cargo smart-contract layout;
 - the effective network is exactly `testnet`;
 - the effective source is a valid named Stellar CLI identity alias;
-- the generated Wasm artifact exists, is a valid non-empty WebAssembly v1 binary, does not exceed the 128 KiB (131,072 bytes) Soroban contract size limit, is readable, and is not stale;
+- the generated Wasm artifact exists, is a valid non-empty WebAssembly v1 binary with compatible Soroban metadata for the `wasm32v1-none` build, does not exceed the 128 KiB (131,072 bytes) Soroban contract size limit, is readable, and is not stale against supported Cargo/toolchain build inputs;
 - the configuration file, if present, is well formed.
 
 Preflight is validation and reporting only. It does not invoke a deployment transaction, does not spawn subprocesses, and does not contact any network endpoint. Pass `--preflight` to stop after reporting the checks instead of starting the deployment.

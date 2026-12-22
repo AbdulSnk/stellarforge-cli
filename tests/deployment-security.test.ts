@@ -13,6 +13,7 @@ import { EXIT_CODES, runWithCliErrorBoundary } from '../src/errors/index.js';
 import {
   createCapturedTerminalOutput,
   createTempDirectoryFixture,
+  createValidSorobanWasmBytes,
   FakeChildProcess,
   SECRET_FIXTURE_LINES,
   SECRET_FIXTURE_VALUES,
@@ -426,9 +427,10 @@ describe('deployment security regression suite', () => {
         writeArtifact: (root) => {
           const path = artifactPath(root);
           mkdirSync(dirname(path), { recursive: true });
-          const buf = Buffer.alloc(MAX_WASM_ARTIFACT_SIZE_BYTES);
-          WASM_MAGIC_HEADER.copy(buf);
-          writeFileSync(path, buf);
+          writeFileSync(
+            path,
+            createValidSorobanWasmBytes(MAX_WASM_ARTIFACT_SIZE_BYTES),
+          );
         },
       });
 
@@ -557,9 +559,7 @@ describe('deployment security regression suite', () => {
       expect(result.exitCode).toBe(EXIT_CODES.success);
       expectNoSecrets(result.stdout);
       expectNoSecrets(result.stderr);
-      expect(result.stdout).toContain(
-        `[stellar:deploy] ${DEPLOY_CONTRACT_ID}`,
-      );
+      expect(result.stdout).toContain(`[stellar:deploy] ${DEPLOY_CONTRACT_ID}`);
     });
 
     it('keeps an actionable subprocess failure without reflecting secrets', async () => {
