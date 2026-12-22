@@ -264,6 +264,3 @@ StellarForge CLI is one component of the broader **StellarForge** open-source de
  
 ---
 
-## License
-
-StellarForge CLI is released under the MIT License. See [LICENSE](LICENSE).
