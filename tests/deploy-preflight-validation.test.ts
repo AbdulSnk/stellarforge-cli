@@ -14,6 +14,7 @@ import {
 import { EXIT_CODES, runWithCliErrorBoundary } from '../src/errors/index.js';
 import {
   createCapturedTerminalOutput,
+  createGenericWasmBytes,
   FakeChildProcess,
   SECRET_STRKEY_FIXTURE,
   withTempDirectory,
@@ -202,6 +203,26 @@ describe('SW-161: deploy validation before subprocess side effects', () => {
         expect(result.stderr).toContain('not a valid WebAssembly binary');
       }));
 
+    it('rejects a generic Wasm module without Soroban metadata before invoking the executor', async () =>
+      withTempDirectory(async (root) => {
+        writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = []\n');
+        const artifactPath = join(
+          root,
+          ...GENERATED_WASM_ARTIFACT_PATH.split('/'),
+        );
+        mkdirSync(dirname(artifactPath), { recursive: true });
+        writeFileSync(artifactPath, createGenericWasmBytes());
+
+        const result = await runInvalidDeploy(root, [
+          '--network',
+          'testnet',
+          '--source',
+          'deployer',
+        ]);
+        expectZeroSubprocessSideEffects(result);
+        expect(result.stderr).toContain('not a compatible Soroban contract');
+      }));
+
     it('rejects stale generated Wasm output before invoking the executor', async () =>
       withTempDirectory(async (root) => {
         writeValidProject(root);
@@ -320,7 +341,9 @@ describe('SW-161: deploy validation before subprocess side effects', () => {
 
         const running = command.parseAsync(['node', 'deploy', ...args]);
         await child.finish(0, {
-          stdout: ['CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4\n'],
+          stdout: [
+            'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4\n',
+          ],
         });
         await running;
 

@@ -30,6 +30,10 @@ export {
   type TempDirectoryFixture,
 } from './temp-directory.js';
 export {
+  createGenericWasmBytes,
+  createValidSorobanWasmBytes,
+} from './soroban-wasm.js';
+export {
   commanderCode,
   runRootCommand,
   type RootCommandRun,

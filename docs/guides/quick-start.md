@@ -69,7 +69,9 @@ For a smart-contract project, create `stellarforge.config.json` at the project r
 }
 ```
 
-The identity must already exist in Stellar CLI identity management. Do not place raw secret keys or seed phrases in project configuration.
+The identity must already exist in Stellar CLI identity management and be funded on Testnet. Do not place raw secret keys or seed phrases in project configuration.
+
+Follow the [Testnet identity and funding prerequisites](testnet-prerequisites.md) to create a local identity alias safely, fund it, and verify the result without exposing secrets.
 
 See the [Configuration Reference](../reference/configuration.md).
 
