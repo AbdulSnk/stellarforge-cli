@@ -304,34 +304,50 @@ function getSafePath(url) {
 
 function resolveCors(originHeader, allowedOrigins) {
   const hasOrigin = typeof originHeader === 'string' && originHeader.length > 0;
-  const origin = hasOrigin && allowedOrigins.includes(originHeader)
-    ? originHeader
-    : null;
+  const origin =
+    hasOrigin && originHeader !== 'null' && allowedOrigins.includes(originHeader)
+      ? originHeader
+      : null;
 
   return {
     origin,
     rejected: hasOrigin && origin === null,
-    headers: hasOrigin
-      ? {
-          ...(origin ? { 'access-control-allow-origin': origin } : {}),
-          vary: 'Origin',
-        }
-      : {},
+    headers: {
+      ...(origin ? { 'access-control-allow-origin': origin } : {}),
+      vary: 'Origin',
+    },
   };
 }
 
+function normalizeCommaSeparatedValues(value) {
+  const values = Array.isArray(value) ? value : [value];
+  return [
+    ...new Set(
+      values
+        .flatMap((entry) => String(entry ?? '').split(','))
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0),
+    ),
+  ];
+}
+
 function getPreflightHeaders(requestHeaders, cors) {
-  const requestedMethod = String(
-    requestHeaders['access-control-request-method'] ?? '',
-  )
-    .trim()
-    .toUpperCase();
-  const requestedHeaders = String(
-    requestHeaders['access-control-request-headers'] ?? '',
-  )
-    .split(',')
-    .map((header) => header.trim().toLowerCase())
-    .filter((header) => header.length > 0);
+  const requestedMethods = [
+    ...new Set(
+      normalizeCommaSeparatedValues(
+        requestHeaders['access-control-request-method'],
+      ).map((method) => method.toUpperCase()),
+    ),
+  ];
+  const requestedMethod =
+    requestedMethods.length === 1 ? requestedMethods[0] : null;
+  const requestedHeaders = [
+    ...new Set(
+      normalizeCommaSeparatedValues(
+        requestHeaders['access-control-request-headers'],
+      ).map((header) => header.toLowerCase()),
+    ),
+  ];
 
   if (
     !cors.origin ||

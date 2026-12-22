@@ -1025,6 +1025,8 @@ test('cross-origin requests and preflight are denied by default', async () => {
     );
     assert.equal(sameOrigin.status, 200);
     assert.equal(sameOrigin.headers.get('access-control-allow-origin'), null);
+    assert.equal(sameOrigin.headers.get('vary'), 'Origin');
+    assert.equal(sameOrigin.headers.get('access-control-allow-credentials'), null);
     await sameOrigin.json();
   } finally {
     await new Promise((resolve, reject) => {
@@ -1076,7 +1078,68 @@ test('explicit CORS allowlist matches origins exactly and rejects spoofed or nul
         error: 'origin_not_allowed',
       });
       assert.equal(response.headers['access-control-allow-origin'], undefined);
+      assert.equal(response.headers['access-control-allow-credentials'], undefined);
+      assert.equal(response.headers.vary, 'Origin');
     }
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test('preflight normalizes duplicate, empty, whitespace, and mixed-case requested headers', async () => {
+  const server = createApiServer({
+    API_CORS_ALLOWED_ORIGINS: 'https://app.example.com',
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address();
+
+    const allowed = await rawRequest(port, '/health', 'OPTIONS', {
+      origin: 'https://app.example.com',
+      'access-control-request-method': ' get ',
+      'access-control-request-headers':
+        ' Content-Type, content-type,  X-Correlation-ID, , x-request-id ',
+    });
+    assert.equal(allowed.status, 204);
+    assert.equal(
+      allowed.headers['access-control-allow-origin'],
+      'https://app.example.com',
+    );
+    assert.equal(
+      allowed.headers.vary,
+      'Origin, Access-Control-Request-Method, Access-Control-Request-Headers',
+    );
+
+    const empty = await rawRequest(port, '/health', 'OPTIONS', {
+      origin: 'https://app.example.com',
+      'access-control-request-method': 'GET',
+      'access-control-request-headers': ' ,  , ',
+    });
+    assert.equal(empty.status, 204);
+
+    const unknown = await rawRequest(port, '/health', 'OPTIONS', {
+      origin: 'https://app.example.com',
+      'access-control-request-method': 'GET',
+      'access-control-request-headers': 'Authorization, content-type',
+    });
+    assert.equal(unknown.status, 403);
+    assert.equal(unknown.headers['access-control-allow-origin'], undefined);
+    assert.equal(
+      unknown.headers.vary,
+      'Origin, Access-Control-Request-Method, Access-Control-Request-Headers',
+    );
+
+    const opaque = await rawRequest(port, '/health', 'OPTIONS', {
+      origin: 'null',
+      'access-control-request-method': 'GET',
+    });
+    assert.equal(opaque.status, 403);
+    assert.equal(opaque.headers['access-control-allow-origin'], undefined);
+    assert.equal(opaque.headers['access-control-allow-credentials'], undefined);
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
