@@ -29,7 +29,14 @@ function resolveGraceMs(options) {
 export function registerGracefulShutdown(server, options = {}) {
   const graceMs = resolveGraceMs(options);
   const signalSource = options.signalSource ?? globalThis.process;
-  const signals = options.signals ?? ['SIGINT', 'SIGTERM'];
+  const platform = options.platform ?? globalThis.process.platform;
+  const defaultSignals =
+    platform === 'win32'
+      ? ['SIGINT', 'SIGTERM', 'SIGBREAK']
+      : ['SIGINT', 'SIGTERM'];
+  const signals = (options.signals ?? defaultSignals).filter(
+    (signal) => signal !== 'SIGBREAK' || platform === 'win32',
+  );
   const exit = options.exit ?? ((code) => globalThis.process.exit(code));
   const logger = options.logger ?? globalThis.console;
 
@@ -61,14 +68,14 @@ export function registerGracefulShutdown(server, options = {}) {
       `Shutting down; draining requests for up to ${graceMs}ms.`,
     );
 
-    server.close(finish);
-    server.closeIdleConnections?.();
-
     forceTimer = setTimeout(() => {
       server.closeAllConnections?.();
       finish();
     }, graceMs);
     forceTimer.unref?.();
+
+    server.close(finish);
+    server.closeIdleConnections?.();
   };
 
   for (const signal of signals) {

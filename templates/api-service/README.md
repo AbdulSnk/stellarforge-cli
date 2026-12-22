@@ -40,6 +40,10 @@ Resolve it safely by either changing the port or stopping only a process you rec
 
 The service never hops ports automatically; it always binds exactly the configured address and port, so collisions stay visible instead of hiding on a random port.
 
+### Graceful shutdown
+
+The service drains active requests on `SIGINT` and `SIGTERM`; Windows also uses `SIGBREAK`. Shutdown stops accepting new connections, closes idle connections, and allows active requests up to 10 seconds to finish. At the deadline, remaining connections are force-closed and the process exits once. Signal listeners are removed when shutdown begins.
+
 Available routes:
 
 - `GET /health` – liveness probe; always answers locally in bounded time, with no configuration values, no initialization state, and no Stellar calls. Not for routing traffic. Responds `200 {"status":"ok"}`;
@@ -79,7 +83,8 @@ Supported values and defaults:
 
 - Supported identifiers are `TESTNET` and `LOCAL`; arbitrary custom network names are rejected with a stable `STELLAR_NETWORK` configuration error.
 - Each identifier selects matching Horizon and Soroban RPC defaults. `TESTNET` defaults to the public Testnet endpoints; `LOCAL` defaults to the Stellar Quickstart loopback endpoints.
-- Endpoint overrides are allowed but must remain consistent with the selected network: `TESTNET` rejects known non-Testnet hosts such as `mainnet`, `pubnet`, `public`, and `futurenet`, while `LOCAL` requires loopback endpoints.
+- Endpoint overrides are allowed but must remain consistent with the selected network. For `TESTNET`, custom remote HTTPS endpoints are accepted without a separate opt-in, but canonical Mainnet hosts (`horizon.stellar.org`, `soroban.stellar.org`) and hosts labeled `mainnet`, `pubnet`, `public`, or `futurenet` are rejected. This is the API Service policy recorded in SW-285 / #541: it supports third-party Testnet endpoint providers, but hostname checks cannot verify a provider's actual network, so operators must verify custom endpoints independently. `LOCAL` requires loopback endpoints.
+- This policy intentionally differs from Full Stack: the Full Stack starter defaults to canonical Testnet and loopback endpoints, and requires `STELLAR_ALLOW_CUSTOM_TESTNET_ENDPOINTS=true` before accepting other remote HTTPS hosts. Both templates reject remote plain HTTP; HTTP is only permitted for loopback development endpoints.
 - No network passphrase is accepted or exposed because this starter does not sign transactions. If signing is added later, passphrases must be configured explicitly per network rather than inferred.
 - Configuration loading is local and performs no network requests.
 
@@ -87,7 +92,7 @@ Supported values and defaults:
 
 Configuration is validated at startup via `src/config.js`:
 
-- Remote Stellar endpoints must use HTTPS; plain HTTP is allowed only for loopback development (`localhost`, `127.0.0.1`, and `[::1]`, e.g. `http://127.0.0.1:8000`);
+- Remote Stellar endpoints must use HTTPS; plain HTTP is allowed only for loopback development (`localhost`, `127.0.0.1`, and `[::1]`, e.g. `http://127.0.0.1:8000`), including when custom endpoints are configured;
 - Endpoint URLs must be valid absolute URLs and cannot contain embedded credentials or secrets, fragments, query strings, or whitespace;
 - `API_PORT` must be a valid integer port between 1 and 65535;
 - `STELLAR_NETWORK` must be `TESTNET` or `LOCAL` and `API_HOST` must not be empty;

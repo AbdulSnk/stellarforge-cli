@@ -1353,7 +1353,7 @@ test('exported JSON body reader keeps the documented default limit and honors cu
   assert.equal(overCustomLimit.resumed, true);
 });
 
-test('graceful shutdown stops accepting work, drains once, and is idempotent', () => {
+test('graceful shutdown stops accepting work, drains once, and is idempotent', async () => {
   assert.equal(SHUTDOWN_GRACE_MS, 10_000);
 
   const server = createFakeHttpServer();
@@ -1361,10 +1361,13 @@ test('graceful shutdown stops accepting work, drains once, and is idempotent', (
   const exits = [];
   const stop = registerGracefulShutdown(server, {
     signalSource: signals,
-    graceMs: 1000,
+    platform: 'linux',
+    graceMs: 20,
     exit: (code) => exits.push(code),
     logger: { info() {} },
   });
+
+  assert.equal(signals.listenerCount('SIGBREAK'), 0);
 
   signals.emit('SIGINT');
   signals.emit('SIGTERM');
@@ -1379,17 +1382,85 @@ test('graceful shutdown stops accepting work, drains once, and is idempotent', (
 
   server.closeCallback();
   assert.deepEqual(exits, [0]);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(server.calls.all, 0);
+  assert.deepEqual(exits, [0]);
+});
+
+test('Windows SIGBREAK uses the idempotent drain path and removes all signal listeners', () => {
+  const server = createFakeHttpServer();
+  const signals = new EventEmitter();
+  const exits = [];
+  const stop = registerGracefulShutdown(server, {
+    signalSource: signals,
+    platform: 'win32',
+    graceMs: 1000,
+    exit: (code) => exits.push(code),
+    logger: { info() {} },
+  });
+
+  assert.equal(signals.listenerCount('SIGBREAK'), 1);
+  signals.emit('SIGBREAK');
+  signals.emit('SIGTERM');
+  stop();
+
+  assert.equal(server.calls.close, 1);
+  assert.equal(server.calls.idle, 1);
+  assert.equal(server.calls.all, 0);
+  assert.equal(signals.listenerCount('SIGINT'), 0);
+  assert.equal(signals.listenerCount('SIGTERM'), 0);
+  assert.equal(signals.listenerCount('SIGBREAK'), 0);
+
+  server.closeCallback();
+  assert.deepEqual(exits, [0]);
+});
+
+test('graceful shutdown clears the force timer after synchronous close completion', async () => {
+  const server = createFakeHttpServer();
+  const signals = new EventEmitter();
+  const exits = [];
+  server.close = (callback) => {
+    server.calls.close += 1;
+    callback();
+  };
+
+  registerGracefulShutdown(server, {
+    signalSource: signals,
+    platform: 'linux',
+    graceMs: 20,
+    exit: (code) => exits.push(code),
+    logger: { info() {} },
+  });
+
+  signals.emit('SIGTERM');
+  assert.deepEqual(exits, [0]);
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(server.calls.all, 0);
+  assert.deepEqual(exits, [0]);
 });
 
 test('stuck connections cannot keep graceful shutdown alive past the grace period', async () => {
   const server = createFakeHttpServer();
   const signals = new EventEmitter();
   const exits = [];
+  const events = [];
+  server.activeRequests = 1;
+  server.closeAllConnections = () => {
+    server.calls.all += 1;
+    server.activeRequests = 0;
+    events.push('force-close');
+  };
 
   registerGracefulShutdown(server, {
     signalSource: signals,
+    platform: 'linux',
     graceMs: 20,
-    exit: (code) => exits.push(code),
+    exit: (code) => {
+      assert.equal(server.activeRequests, 0);
+      events.push('exit');
+      exits.push(code);
+    },
     logger: { info() {} },
   });
 
@@ -1397,10 +1468,14 @@ test('stuck connections cannot keep graceful shutdown alive past the grace perio
   await new Promise((resolve) => setTimeout(resolve, 80));
 
   assert.equal(server.calls.all, 1);
+  assert.deepEqual(events, ['force-close', 'exit']);
+  assert.equal(signals.listenerCount('SIGINT'), 0);
+  assert.equal(signals.listenerCount('SIGTERM'), 0);
   assert.deepEqual(exits, [0]);
 
   server.closeCallback();
   assert.deepEqual(exits, [0]);
+  assert.deepEqual(events, ['force-close', 'exit']);
 });
 
 test('in-flight local requests drain during shutdown and new connections are refused', async () => {
