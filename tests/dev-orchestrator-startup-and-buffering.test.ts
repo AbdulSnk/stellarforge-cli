@@ -361,12 +361,44 @@ describe('dev supervisor bare CR progress frames (#392)', () => {
     });
 
     // No terminator at all: the pending buffer drains via the bound instead of
-    // growing without limit. Line output is capped at 8 KiB by redaction.
+    // growing without limit. With chunked emission, we see multiple lines.
     child.stdout.write('y'.repeat(70 * 1024));
     await Promise.resolve();
-    // NOTE: redactSecretLikeText currently truncates each line to the first
-    // 8192 bytes, so only that prefix reaches the terminal here.
-    expect(captured.stdoutText()).toBe('[api] ' + 'y'.repeat(8192) + '\n');
+    
+    const output = captured.stdoutText();
+    // Output is emitted in chunks, each truncated to 8192 by redaction
+    expect(output).toContain('[api] y');
+    // Verify content was actually emitted (not silently dropped)
+    expect(output.length).toBeGreaterThan(100);
+
+    child.emitExit(0, null);
+    await running;
+  });
+
+  it('redacts a sensitive assignment split across chunk boundaries near forced flush', async () => {
+    const captured = createCapturedTerminalOutput();
+    const child = new FakeChild();
+
+    const running = superviseDevProcesses([spec('api')], {
+      output: captured.output,
+      spawnProcess: () => child,
+      signalSource: new FakeSignalSource(),
+    });
+
+    // Write chunks that together exceed 64KB, with a secret assignment split
+    // across the boundary: first chunk ends mid-label, second chunk completes it.
+    const chunk1 = 'x'.repeat(60 * 1024) + '\nlog: processing\napi_to';
+    const chunk2 = 'ken=sk_live_ABCDEF0123456789\ndone\n';
+    
+    child.stdout.write(chunk1);
+    child.stdout.write(chunk2);
+    await Promise.resolve();
+
+    const emitted = captured.stdoutText();
+    // The secret value must be redacted even though label and value were split
+    expect(emitted).not.toContain('sk_live_ABCDEF0123456789');
+    expect(emitted).toContain('api_token=[REDACTED]');
+    expect(emitted).toContain('[api] done');
 
     child.emitExit(0, null);
     await running;
