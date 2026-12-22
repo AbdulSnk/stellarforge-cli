@@ -266,6 +266,3 @@ The root `DigiNodes/StellarForge` repository coordinates ecosystem-level archite
 
 ---
 
-## License
-
-StellarForge CLI is released under the MIT License. See [LICENSE](LICENSE).
