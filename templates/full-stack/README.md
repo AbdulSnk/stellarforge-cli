@@ -69,7 +69,7 @@ Unexpected non-health route handler failures return HTTP `500` with the generic 
 
 The starter page checks `GET /health` once on load. Its live status region announces `checking backend`, `backend healthy`, or `backend unavailable` as text, so status is not conveyed by color alone. If the backend is unavailable, activate the **Retry backend status** button to try again; the button is disabled while a request is in flight, and the page never polls automatically.
 
-On `SIGINT` or `SIGTERM`, the backend stops accepting new connections, drains active requests for up to five seconds, and then closes remaining connections so a stuck request cannot keep the process alive. Repeated signals do not start a second shutdown.
+On `SIGINT`, `SIGTERM`, or supported Windows `SIGBREAK`, the backend stops accepting new connections, drains active requests for up to five seconds, and then closes remaining connections so a stuck request cannot keep the process alive. Repeated signals do not start a second shutdown. Shutdown timeout configuration accepts a positive integer; zero, negative, fractional, non-number, and non-finite values use the five-second default, while values above the Node.js timer maximum (`2147483647` ms) are clamped to that maximum.
 
 If the configured port is already in use, startup fails with a raw Node error such as:
 

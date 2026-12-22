@@ -7,6 +7,8 @@ import test from 'node:test';
 import {
   installGracefulShutdown,
   BACKEND_SHUTDOWN_TIMEOUT_MS,
+  BACKEND_MAX_SHUTDOWN_TIMEOUT_MS,
+  resolveShutdownTimeoutMs,
 } from '../src/start.js';
 
 test('default shutdown timeout is five seconds', () => {
@@ -96,6 +98,43 @@ test('first SIGTERM drains active requests and repeated signals are idempotent',
   // Signal listeners should be cleaned up after shutdown.
   signalSource.emit('SIGINT');
   signalSource.emit('SIGTERM');
+});
+
+test('shutdown timeout follows the positive-integer bounded policy', () => {
+  assert.equal(resolveShutdownTimeoutMs(0), BACKEND_SHUTDOWN_TIMEOUT_MS);
+  assert.equal(resolveShutdownTimeoutMs(-1), BACKEND_SHUTDOWN_TIMEOUT_MS);
+  assert.equal(resolveShutdownTimeoutMs(12.5), BACKEND_SHUTDOWN_TIMEOUT_MS);
+  assert.equal(resolveShutdownTimeoutMs(Infinity), BACKEND_SHUTDOWN_TIMEOUT_MS);
+  assert.equal(resolveShutdownTimeoutMs(NaN), BACKEND_SHUTDOWN_TIMEOUT_MS);
+  assert.equal(resolveShutdownTimeoutMs('100'), BACKEND_SHUTDOWN_TIMEOUT_MS);
+  assert.equal(resolveShutdownTimeoutMs(100), 100);
+  assert.equal(
+    resolveShutdownTimeoutMs(BACKEND_MAX_SHUTDOWN_TIMEOUT_MS + 1),
+    BACKEND_MAX_SHUTDOWN_TIMEOUT_MS,
+  );
+});
+
+test('SIGBREAK uses the same idempotent shutdown path', async () => {
+  const signalSource = new EventEmitter();
+  let closeCalls = 0;
+  const server = {
+    close: (callback) => {
+      closeCalls += 1;
+      callback();
+    },
+  };
+
+  const controller = installGracefulShutdown(server, {
+    signalSource,
+    timeoutMs: 100,
+  });
+
+  const first = controller.shutdown('SIGBREAK');
+  signalSource.emit('SIGBREAK');
+  await first;
+
+  assert.equal(closeCalls, 1);
+  assert.equal(controller.isShuttingDown(), true);
 });
 
 test('shutdown force-closes idle connections after the grace period', async () => {
