@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { TextDecoder } from 'node:util';
 import { buildSafeChildEnvironment } from '../dev/environment.js';
 import { redactSecretLikeText } from '../output/redaction.js';
+import { crossSpawnModulePath } from '../process/spawn.js';
 
 export const DIAGNOSTIC_COMMAND_TIMEOUT_MS = 5_000;
 export const DIAGNOSTIC_KILL_SIGNAL_GRACE_MS = 1_000;
@@ -36,10 +37,11 @@ export type RunCommand = (
 ) => CommandResult;
 
 const RUNNER_SCRIPT = `
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const { TextDecoder } = require('node:util');
 
-const [executable, argsJson, timeoutMsRaw, envJson] = process.argv.slice(1);
+const [executable, argsJson, timeoutMsRaw, envJson, crossSpawnPath] = process.argv.slice(1);
+const spawn = require(crossSpawnPath);
 const args = JSON.parse(argsJson);
 const timeoutMs = Number(timeoutMsRaw);
 const env = JSON.parse(envJson);
@@ -291,6 +293,7 @@ export const runCommand: RunCommand = (
       JSON.stringify([...args]),
       String(boundedTimeoutMs),
       JSON.stringify(safeEnvironment),
+      crossSpawnModulePath,
     ],
     {
       encoding: 'utf8',

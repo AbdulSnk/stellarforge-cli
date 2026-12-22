@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTestCommand } from '../src/commands/test.js';
 import type { ManagedChildProcess } from '../src/dev/orchestrator.js';
 import { SubprocessCliError } from '../src/errors/errors.js';
@@ -49,6 +49,23 @@ class TestChild implements ManagedChildProcess {
 }
 
 describe('test command', () => {
+  it('rejects an empty workflow plan without starting a child process', async () => {
+    const spawnProcess = vi.fn();
+    const captured = createCapturedTerminalOutput();
+    const command = createTestCommand({
+      cwd: () => '/workspace',
+      output: captured.output,
+      resolvePlan: () => [],
+      spawnProcess: spawnProcess as never,
+    });
+
+    await expect(command.parseAsync(['node', 'test'])).rejects.toThrow(
+      'No test workflows are configured.',
+    );
+    expect(captured.stdoutText()).toBe('');
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
   it('streams project test output and completes on a successful child result', async () => {
     const child = new TestChild();
     const captured = createCapturedTerminalOutput();

@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { superviseDevProcesses } from '../src/dev/orchestrator.js';
 import { createDevCommand } from '../src/commands/dev.js';
 import { ValidationCliError } from '../src/errors/errors.js';
-import { createDevCommand } from '../src/commands/dev.js';
 import { createNpmInvocation } from '../src/process/npm.js';
 import {
   MAX_PACKAGE_JSON_BYTES,
@@ -594,4 +593,22 @@ describe('project discovery filesystem boundaries', () => {
       const plan = resolveDevProcessPlan(nested);
       expect(plan[0]?.label).toBe('root-project');
     }));
+});
+
+describe('dev command empty plans', () => {
+  it('rejects an empty workflow plan without starting a child process', async () => {
+    const spawnProcess = vi.fn();
+    const captured = createCapturedTerminalOutput();
+    const command = createDevCommand({
+      resolvePlan: () => [],
+      output: captured.output,
+      spawnProcess: spawnProcess as never,
+    });
+
+    await expect(command.parseAsync(['node', 'dev'])).rejects.toThrow(
+      'No development workflows are configured.',
+    );
+    expect(captured.stdoutText()).toBe('');
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
 });
