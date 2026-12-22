@@ -138,6 +138,13 @@ function signalChildTree(
 }
 
 const MAX_BUFFERED_LINE_LENGTH = 64 * 1024;
+// When a pending line exceeds MAX_BUFFERED_LINE_LENGTH, we emit chunks of
+// this size to stay within the redaction function's input window, preserving
+// context across boundaries so split assignments are still recognized.
+const MAX_SAFE_EMIT_LENGTH = 7 * 1024; // Well under the 8 KiB redaction limit
+// Maximum lookback window to scan for partial sensitive assignment labels
+// at forced-flush boundaries.
+const MAX_LABEL_SCAN_WINDOW = 256;
 
 interface EnvironmentValueMatcher {
   readonly redact: (line: string) => string;
@@ -420,6 +427,10 @@ function createBoundedForwarder(
 // separators): every frame is emitted as its own complete line, never as a
 // raw CR, so progress updates cannot overwrite terminal content already on
 // screen. A CR-terminated frame with no text creates no line at all.
+// When an unterminated line exceeds MAX_BUFFERED_LINE_LENGTH, the current
+// pending buffer is flushed but a bounded lookback window is preserved so
+// that a sensitive assignment label at the end of one segment can still
+// redact its value arriving in the next segment.
 function createPrefixedLineWriter(
   output: TerminalOutput,
   label: string,
@@ -428,6 +439,7 @@ function createPrefixedLineWriter(
   redactEnvironmentValues: (line: string) => string,
 ): PrefixedLineWriter {
   let pending = '';
+  let lookback = '';
   let ended = false;
   const decoder = new TextDecoder('utf-8');
   let overflowReported = false;
@@ -471,17 +483,48 @@ function createPrefixedLineWriter(
   // Splits decoded text into complete lines, keeping the trailing partial
   // line in the pending buffer. Redaction stays line-based, which is only
   // sound while no line reaches the terminal before its final byte arrives.
+  // When a forced flush occurs due to exceeding MAX_BUFFERED_LINE_LENGTH,
+  // we emit manageable chunks with preserved lookback context so split
+  // assignments spanning the redaction window are still caught.
   const feed = (text: string): void => {
-    const lines = `${pending}${text}`.split(/\r?\n|\r/);
+    pending += text;
+    
+    // Split into lines - everything before the last element is a complete line
+    const lines = pending.split(/\r?\n|\r/);
     pending = lines.pop() ?? '';
 
-    for (const line of lines) {
-      emit(line);
+    // Emit complete lines. Only the first line might need lookback if we were
+    // in the middle of an unterminated line from a previous forced flush.
+    for (let i = 0; i < lines.length; i++) {
+      if (i === 0 && lookback.length > 0) {
+        emit(lookback + lines[i]!);
+        lookback = '';
+      } else {
+        emit(lines[i]!);
+      }
     }
+    
+    // Important: if we emitted any complete lines, lookback has been used or
+    // cleared. It should NOT carry over to new lines.
 
-    if (pending.length > MAX_BUFFERED_LINE_LENGTH) {
-      emit(pending);
-      pending = '';
+    // Handle overlong unterminated lines: emit in redaction-safe chunks
+    while (pending.length > MAX_BUFFERED_LINE_LENGTH) {
+      let chunkSize = MAX_SAFE_EMIT_LENGTH;
+      let toEmit: string;
+      
+      if (lookback.length > 0) {
+        toEmit = lookback + pending.slice(0, chunkSize);
+        pending = pending.slice(chunkSize);
+      } else {
+        toEmit = pending.slice(0, chunkSize);
+        pending = pending.slice(chunkSize);
+      }
+      
+      emit(toEmit);
+      
+      // Preserve the final portion as lookback for the next forced chunk or
+      // eventual line termination.
+      lookback = toEmit.slice(-MAX_LABEL_SCAN_WINDOW);
     }
   };
 
@@ -512,8 +555,9 @@ function createPrefixedLineWriter(
         feed(tail);
       }
 
-      emit(pending);
+      emit(lookback + pending);
       pending = '';
+      lookback = '';
     },
   };
 }
